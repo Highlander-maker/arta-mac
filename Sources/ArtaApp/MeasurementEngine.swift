@@ -360,9 +360,8 @@ final class MeasurementEngine {
         let playSignal = [Float](repeating: 0, count: preFrames) + playSweep
             + [Float](repeating: 0, count: postFrames)
 
-        guard let playerFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32, sampleRate: outRate,
-            channels: config.outputFormat.channelCount, interleaved: false)
+        guard let playerFormat = discreteFloatFormat(
+            sampleRate: outRate, channels: config.outputFormat.channelCount)
         else { throw AudioError.message("Could not create playback format.") }
         let playBuffer = try makePlaybackBuffer(playSignal: playSignal, plan: plan, playerFormat: playerFormat)
 
@@ -472,9 +471,8 @@ final class MeasurementEngine {
         let playSignal = [Float](repeating: 0, count: preFrames) + playBurst
             + [Float](repeating: 0, count: postFrames)
 
-        guard let playerFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32, sampleRate: outRate,
-            channels: config.outputFormat.channelCount, interleaved: false)
+        guard let playerFormat = discreteFloatFormat(
+            sampleRate: outRate, channels: config.outputFormat.channelCount)
         else { throw AudioError.message("Could not create playback format.") }
         let playBuffer = try makePlaybackBuffer(playSignal: playSignal, plan: plan, playerFormat: playerFormat)
 

@@ -46,9 +46,8 @@ final class AlignmentClickEngine {
         let startB = ((delaySamples % periodFrames) + periodFrames) % periodFrames
         place(burst, into: &chB, at: startB)
 
-        guard let format = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32, sampleRate: rate,
-            channels: outFormat.channelCount, interleaved: false),
+        guard let format = discreteFloatFormat(
+            sampleRate: rate, channels: outFormat.channelCount),
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(periodFrames))
         else { throw AudioError.message("Could not create alignment click buffer.") }
 

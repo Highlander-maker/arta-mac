@@ -185,3 +185,19 @@ enum AudioDevices {
         return format
     }
 }
+
+/// Non-interleaved Float32 format with an explicit discrete channel layout.
+/// `AVAudioFormat(commonFormat:sampleRate:channels:interleaved:)` returns nil for
+/// more than 2 channels (no layout to infer), so multichannel interfaces like a
+/// 10-out Apollo need the layout spelled out: buffer ch N → hardware out N.
+func discreteFloatFormat(sampleRate: Double, channels: AVAudioChannelCount) -> AVAudioFormat? {
+    if channels <= 2 {
+        return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
+                             channels: channels, interleaved: false)
+    }
+    guard let layout = AVAudioChannelLayout(
+        layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | AudioChannelLayoutTag(channels))
+    else { return nil }
+    return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
+                         interleaved: false, channelLayout: layout)
+}

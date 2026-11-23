@@ -24,6 +24,11 @@ final class GeneratorEngine {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private(set) var isRunning = false
+    // Kept so a level change can re-render the loop buffer without restarting.
+    private var mono: [Float] = []
+    private var format: AVAudioFormat?
+    private var outCh = 0
+    private var loopCh: Int?
 
     /// `loopChannel` (optional) mirrors the signal onto a second output — the
     /// dual-channel loop drive — so the loop input can be gain-staged live
@@ -48,26 +53,16 @@ final class GeneratorEngine {
         let mono = renderLoop(kind: kind, sampleRate: rate)
         guard !mono.isEmpty else { throw AudioError.message("Could not render generator signal.") }
 
-        guard let format = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32, sampleRate: rate,
-            channels: outFormat.channelCount, interleaved: false),
+        guard let format = discreteFloatFormat(
+            sampleRate: rate, channels: outFormat.channelCount),
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(mono.count))
         else { throw AudioError.message("Could not create generator buffer.") }
 
-        buffer.frameLength = AVAudioFrameCount(mono.count)
-        if let data = buffer.floatChannelData {
-            let outCh = min(outputChannel, channels - 1)
-            let loopCh = loopChannel.map { min($0, channels - 1) }
-            for ch in 0..<channels {
-                if ch == outCh || ch == loopCh {
-                    mono.withUnsafeBufferPointer { src in
-                        data[ch].update(from: src.baseAddress!, count: src.count)
-                    }
-                } else {
-                    data[ch].update(repeating: 0, count: mono.count)
-                }
-            }
-        }
+        self.mono = mono
+        self.format = format
+        self.outCh = min(outputChannel, channels - 1)
+        self.loopCh = loopChannel.map { min($0, channels - 1) }
+        fill(buffer, gain: Self.gain(levelDB))
 
         let player = AVAudioPlayerNode()
         engine.attach(player)
@@ -82,7 +77,9 @@ final class GeneratorEngine {
             throw AudioError.message("Failed to start generator engine: \(error.localizedDescription)")
         }
 
-        player.volume = Float(pow(10.0, levelDB / 20.0))
+        // Level is baked into the samples: the player feeds outputNode directly
+        // (no mixer), and AVAudioPlayerNode.volume is only applied by a mixer, so
+        // setting .volume here was silently ignored — full scale every time.
         player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
         player.play()
 
@@ -92,8 +89,28 @@ final class GeneratorEngine {
     }
 
     /// Level changes don't need a re-render — just scale the player.
+    /// Re-renders the loop at the new gain and swaps it in immediately.
     func setLevel(dB: Double) {
-        player?.volume = Float(pow(10.0, dB / 20.0))
+        guard let player, let format, !mono.isEmpty,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(mono.count))
+        else { return }
+        fill(buffer, gain: Self.gain(dB))
+        player.scheduleBuffer(buffer, at: nil, options: [.loops, .interrupts], completionHandler: nil)
+    }
+
+    private static func gain(_ dB: Double) -> Float { Float(pow(10.0, min(dB, 0) / 20.0)) }
+
+    private func fill(_ buffer: AVAudioPCMBuffer, gain: Float) {
+        buffer.frameLength = AVAudioFrameCount(mono.count)
+        guard let data = buffer.floatChannelData else { return }
+        let channels = Int(buffer.format.channelCount)
+        for ch in 0..<channels {
+            if ch == outCh || ch == loopCh {
+                for i in 0..<mono.count { data[ch][i] = mono[i] * gain }
+            } else {
+                data[ch].update(repeating: 0, count: mono.count)
+            }
+        }
     }
 
     func stop() {
@@ -101,6 +118,8 @@ final class GeneratorEngine {
         engine?.stop()
         player = nil
         engine = nil
+        mono = []
+        format = nil
         isRunning = false
     }
 
