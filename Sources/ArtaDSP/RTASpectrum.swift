@@ -54,6 +54,10 @@ public final class RTASpectrum {
     private let windowGain: Float
     private var averagePower: [Float] = []
 
+    /// The window's equivalent noise bandwidth in bins (1.5 for Hann). Band sums
+    /// of `processPower` output divide by this — see `OctaveBands.levelsDB`.
+    public let enbwBins: Float
+
     public init?(fftSize: Int, sampleRate: Double, hopSeconds: Double,
                  smoothing: Int = 6, averaging: Averaging = .fast,
                  window: Window = .hann) {
@@ -67,6 +71,9 @@ public final class RTASpectrum {
         self.binCount = fftSize / 2 + 1
         self.windowSamples = window.samples(count: fftSize)
         self.windowGain = max(window.coherentGain(count: fftSize), 1e-6)
+        let w = self.windowSamples
+        let sum = w.reduce(0, +), sumSq = w.reduce(0) { $0 + $1 * $1 }
+        self.enbwBins = sum > 0 ? Float(fftSize) * sumSq / (sum * sum) : 1
         let df = sampleRate / Double(fftSize)
         self.frequencies = (0..<(fftSize / 2 + 1)).map { Double($0) * df }
     }
@@ -82,6 +89,19 @@ public final class RTASpectrum {
     /// noise reads slightly low, but the *shape* — which is what you tune on — is
     /// unaffected.
     public func process(frame: [Float]) -> [Float] {
+        var power = processPower(frame: frame)
+        guard !power.isEmpty else { return [] }
+        if smoothing > 0 {
+            power = Smoothing.fractionalOctave(
+                power: power, sampleRate: sampleRate, fftSize: fftSize, n: smoothing)
+        }
+        return Smoothing.powerToDB(power)
+    }
+
+    /// One frame in, the time-averaged *linear* power spectrum out (bins 0...N/2),
+    /// before any spectral smoothing — the input for banded RTA display. Same
+    /// scaling as `process`: a full-scale sine's peak bin reads 1.0 (0 dBFS).
+    public func processPower(frame: [Float]) -> [Float] {
         guard frame.count == fftSize else { return [] }
 
         var re = [Float](repeating: 0, count: fftSize)
@@ -115,12 +135,7 @@ public final class RTASpectrum {
         } else {
             averagePower = []
         }
-
-        if smoothing > 0 {
-            power = Smoothing.fractionalOctave(
-                power: power, sampleRate: sampleRate, fftSize: fftSize, n: smoothing)
-        }
-        return Smoothing.powerToDB(power)
+        return power
     }
 }
 

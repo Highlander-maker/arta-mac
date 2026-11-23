@@ -40,6 +40,12 @@ enum PlotStyle {
 }
 
 // MARK: - Frequency response plot (log-frequency, dB magnitude, optional phase)
+//
+// Two layers, for speed:
+//  • `FRPlotLayer` draws the grid, curves, phase and legend. It's Equatable, so
+//    SwiftUI skips redrawing it unless the data or axis actually changed.
+//  • The hover crosshair and right-drag band live on a separate, cheap overlay
+//    Canvas — moving the mouse redraws one line, not 3 × 32k-point curves.
 
 struct FRPlotView: View {
     /// The full audio span the axis defaults to, and the limits any zoom is
@@ -73,123 +79,31 @@ struct FRPlotView: View {
         var current: CGFloat
     }
 
-    /// Phase traces, one per curve that carries phase, clipped to the visible band
-    /// and unwrapped if asked.
-    ///
-    /// Clipping *before* unwrapping is deliberate: outside the sweep band the
-    /// deconvolution has nothing to divide by and returns noise, and unwrapping
-    /// through that noise accumulates a bogus offset that corrupts the in-band
-    /// slope. Restricting to what's on screen means zooming into the crossover
-    /// also cleans up the unwrap.
-    private var phaseTraces: [(color: Color, points: [(f: Double, deg: Double)])] {
-        guard showPhase else { return [] }
-        return curves.compactMap { curve in
-            guard !curve.phaseDegrees.isEmpty else { return nil }
-            let n = min(curve.frequencies.count, curve.phaseDegrees.count)
-            var freqs: [Double] = []
-            var raw: [Float] = []
-            for i in 0..<n {
-                let f = curve.frequencies[i]
-                guard f >= fLow, f <= fHigh else { continue }
-                freqs.append(f)
-                raw.append(curve.phaseDegrees[i])
-            }
-            guard freqs.count > 1 else { return nil }
-            let degs = unwrapPhase ? PhaseUnwrap.degrees(raw) : raw.map(Double.init)
-            return (curve.color, Array(zip(freqs, degs)).map { (f: $0.0, deg: $0.1) })
-        }
-    }
-
-    /// Phase axis bounds: fixed ±180° when wrapped, fitted to the data when
-    /// unwrapped (rounded out to whole 90° steps so the gridlines stay meaningful).
-    private var phaseBounds: (low: Double, high: Double) {
-        guard unwrapPhase else { return (-180, 180) }
-        var low = Double.greatestFiniteMagnitude
-        var high = -Double.greatestFiniteMagnitude
-        for trace in phaseTraces {
-            for point in trace.points {
-                low = min(low, point.deg)
-                high = max(high, point.deg)
-            }
-        }
-        guard low < high else { return (-180, 180) }
-        let pad = max((high - low) * 0.08, 15)
-        return (((low - pad) / 90).rounded(.down) * 90,
-                ((high + pad) / 90).rounded(.up) * 90)
-    }
-
-    /// Up to 5 evenly-spaced labelled phase gridlines across whatever range is in use.
-    private var phaseTicks: [Double] {
-        let bounds = phaseBounds
-        guard unwrapPhase else { return [180, 90, 0, -90, -180] }
-        let span = bounds.high - bounds.low
-        guard span > 0 else { return [0] }
-        let step = max((span / 4 / 90).rounded() * 90, 90)
-        return stride(from: bounds.low, through: bounds.high, by: step).map { $0 }
-    }
-
-    private let decadeTicks: [Double] = [
-        20, 30, 40, 50, 60, 80, 100, 200, 300, 400, 500, 600, 800,
-        1000, 2000, 3000, 4000, 5000, 6000, 8000, 10_000, 20_000
-    ]
-    private let labeledTicks: [Double] = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000]
-
-    /// Frequency gridlines for whatever span is visible, and whether each is
-    /// labelled. The fixed decade set thins out badly once you zoom into a
-    /// crossover — 60–90 Hz leaves a single tick and no label at all — so a
-    /// narrow span falls back to evenly-spaced round numbers, all labelled.
-    private var frequencyTicks: [(f: Double, labeled: Bool)] {
-        let inSpan = decadeTicks.filter { $0 >= fLow && $0 <= fHigh }
-        if inSpan.count >= 4 {
-            return inSpan.map { ($0, labeledTicks.contains($0)) }
-        }
-        let target = (fHigh - fLow) / 5
-        guard target > 0 else { return inSpan.map { ($0, true) } }
-        let magnitude = pow(10, log10(target).rounded(.down))
-        let step = [1.0, 2.0, 5.0, 10.0].first { magnitude * $0 >= target }.map { magnitude * $0 }
-            ?? magnitude * 10
-        var ticks: [(f: Double, labeled: Bool)] = []
-        var f = (fLow / step).rounded(.up) * step
-        while f <= fHigh {
-            ticks.append((f, true))
-            f += step
-        }
-        return ticks.isEmpty ? inSpan.map { ($0, true) } : ticks
-    }
-
-    /// Axis label for a frequency. Handles the zoomed-in cases the old
-    /// `Int(f / 1000)` formatting got wrong — 1200 Hz read as "1k".
-    private func tickLabel(_ f: Double) -> String {
-        if f >= 1000 {
-            let k = f / 1000
-            return k == k.rounded() ? "\(Int(k))k" : String(format: "%.1fk", k)
-        }
-        return f == f.rounded() ? "\(Int(f))" : String(format: "%.1f", f)
-    }
+    private var axis: FRAxis { FRAxis(fLow: fLow, fHigh: fHigh) }
 
     var body: some View {
         PlotStyle.panel(
-            Canvas { context, size in
-                drawGrid(context: context, size: size)
-                drawPhase(context: context, size: size)
-                for curve in curves {
-                    drawCurve(curve, context: context, size: size)
+            FRPlotLayer(curves: curves, showPhase: showPhase, unwrapPhase: unwrapPhase,
+                        fLow: fLow, fHigh: fHigh, dbTop: dbTop, dbRange: dbRange)
+                .equatable()
+                .overlay(
+                    Canvas { context, size in
+                        if let band = dragBand {
+                            drawDragBand(band, context: context, size: size)
+                        }
+                        if let hover = hoverLocation {
+                            drawCursor(at: hover, context: context, size: size)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                )
+                .onContinuousHover { hoverPhase in
+                    switch hoverPhase {
+                    case .active(let location): hoverLocation = location
+                    case .ended: hoverLocation = nil
+                    }
                 }
-                if let band = dragBand {
-                    drawDragBand(band, context: context, size: size)
-                }
-                drawLegend(context: context, size: size)
-                if let hover = hoverLocation {
-                    drawCursor(at: hover, context: context, size: size)
-                }
-            }
-            .onContinuousHover { hoverPhase in
-                switch hoverPhase {
-                case .active(let location): hoverLocation = location
-                case .ended: hoverLocation = nil
-                }
-            }
-            .overlay(zoomGestureCatcher)
+                .overlay(zoomGestureCatcher)
         )
     }
 
@@ -203,133 +117,11 @@ struct FRPlotView: View {
                 onDragEnded: { start, end, size in
                     dragBand = nil
                     guard size.width > 0, abs(end - start) >= Self.minDragPixels else { return }
-                    onZoomToRange(fFor(min(start, end), size), fFor(max(start, end), size))
+                    onZoomToRange(axis.f(min(start, end), size.width), axis.f(max(start, end), size.width))
                 },
                 onEscape: { onResetZoom?() ?? false }
             )
         }
-    }
-
-    private func xFor(_ f: Double, _ size: CGSize) -> CGFloat {
-        let logLow = log10(fLow)
-        let logHigh = log10(fHigh)
-        return CGFloat((log10(f) - logLow) / (logHigh - logLow)) * size.width
-    }
-
-    private func fFor(_ x: CGFloat, _ size: CGSize) -> Double {
-        let logLow = log10(fLow)
-        let logHigh = log10(fHigh)
-        return pow(10, logLow + Double(x / size.width) * (logHigh - logLow))
-    }
-
-    private func yFor(_ db: Double, _ size: CGSize) -> CGFloat {
-        CGFloat((dbTop - db) / dbRange) * size.height
-    }
-
-    private func yForPhase(_ degrees: Double, _ size: CGSize) -> CGFloat {
-        let bounds = phaseBounds
-        let span = bounds.high - bounds.low
-        guard span > 0 else { return size.height / 2 }
-        return CGFloat((bounds.high - degrees) / span) * size.height
-    }
-
-    private func drawGrid(context: GraphicsContext, size: CGSize) {
-        for tick in frequencyTicks {
-            let x = xFor(tick.f, size)
-            var path = Path()
-            path.move(to: CGPoint(x: x, y: 0))
-            path.addLine(to: CGPoint(x: x, y: size.height))
-            context.stroke(path, with: .color(tick.labeled ? PlotStyle.gridMajor : PlotStyle.gridMinor),
-                           lineWidth: tick.labeled ? 1 : 0.5)
-            if tick.labeled {
-                // Keep the label inside the plot: the rightmost tick (e.g. 20k)
-                // sits on the edge, so anchor it trailing instead of leading.
-                let nearRight = x > size.width - 24
-                context.draw(
-                    Text(tickLabel(tick.f)).font(PlotStyle.labelFont).foregroundColor(PlotStyle.label),
-                    at: CGPoint(x: nearRight ? x - 3 : x + 3, y: size.height - 9),
-                    anchor: nearRight ? .trailing : .leading)
-            }
-        }
-        var db = dbTop
-        while db >= dbTop - dbRange {
-            let y = yFor(db, size)
-            var path = Path()
-            path.move(to: CGPoint(x: 0, y: y))
-            path.addLine(to: CGPoint(x: size.width, y: y))
-            context.stroke(path, with: .color(db == 0 ? PlotStyle.gridMajor : PlotStyle.gridMinor),
-                           lineWidth: db == 0 ? 1 : 0.5)
-            context.draw(
-                Text("\(Int(db))").font(PlotStyle.labelFont).foregroundColor(PlotStyle.label),
-                at: CGPoint(x: 4, y: y - 7), anchor: .leading)
-            db -= 10
-        }
-        // Phase axis labels are neutral grey now that each phase trace takes its
-        // own curve's colour — a single cyan axis would imply one cyan trace.
-        if showPhase, !phaseTraces.isEmpty {
-            let bounds = phaseBounds
-            for deg in phaseTicks {
-                let y = yForPhase(deg, size)
-                guard y.isFinite else { continue }
-                let nudge: CGFloat = deg >= bounds.high - 0.5 ? 8 : (deg <= bounds.low + 0.5 ? -8 : 0)
-                context.draw(
-                    Text("\(Int(deg))°").font(PlotStyle.labelFont)
-                        .foregroundColor(PlotStyle.label.opacity(0.9)),
-                    at: CGPoint(x: size.width - 4, y: y + nudge),
-                    anchor: .trailing)
-            }
-        }
-    }
-
-    /// One dashed trace per curve carrying phase, in that curve's own colour, so
-    /// two sources' phase can be followed independently through the crossover.
-    /// Dashed vs solid is what separates phase from magnitude at the same colour.
-    private func drawPhase(context: GraphicsContext, size: CGSize) {
-        for trace in phaseTraces {
-            var path = Path()
-            var started = false
-            var lastY: CGFloat? = nil
-            for point in trace.points {
-                let p = CGPoint(x: xFor(point.f, size), y: yForPhase(point.deg, size))
-                guard p.y.isFinite else { continue }
-                // Wrapped phase jumps the full plot height at ±180 — break the line
-                // there rather than stroking a vertical bar across the graph.
-                // Unwrapped phase is continuous, so it never needs breaking.
-                if !unwrapPhase, started, let ly = lastY, abs(p.y - ly) > size.height * 0.5 {
-                    started = false
-                }
-                if started {
-                    path.addLine(to: p)
-                } else {
-                    path.move(to: p)
-                    started = true
-                }
-                lastY = p.y
-            }
-            context.stroke(path, with: .color(trace.color.opacity(0.9)),
-                           style: StrokeStyle(lineWidth: 1.1, lineJoin: .round, dash: [3, 2]))
-        }
-    }
-
-    private func drawCurve(_ curve: FRCurve, context: GraphicsContext, size: CGSize) {
-        var path = Path()
-        var started = false
-        for i in 0..<min(curve.frequencies.count, curve.magnitudesDB.count) {
-            let f = curve.frequencies[i]
-            guard f >= fLow, f <= fHigh else { continue }
-            let point = CGPoint(x: xFor(f, size), y: yFor(Double(curve.magnitudesDB[i]), size))
-            guard point.y.isFinite else { continue }
-            if started {
-                path.addLine(to: point)
-            } else {
-                path.move(to: point)
-                started = true
-            }
-        }
-        let style = StrokeStyle(lineWidth: curve.isTarget || curve.isCombined ? 1.3 : 1.7,
-                                lineJoin: .round,
-                                dash: curve.isTarget ? [6, 3] : [])
-        context.stroke(path, with: .color(curve.color), style: style)
     }
 
     /// The band being selected by an in-progress right-drag: a low-alpha fill so
@@ -349,28 +141,9 @@ struct FRPlotView: View {
             context.stroke(edge, with: .color(PlotStyle.cursor), lineWidth: 1)
         }
         context.draw(
-            Text("\(tickLabel(fFor(x0, size)))–\(tickLabel(fFor(x1, size))) Hz")
+            Text("\(FRAxis.tickLabel(axis.f(x0, size.width)))–\(FRAxis.tickLabel(axis.f(x1, size.width))) Hz")
                 .font(PlotStyle.readoutFont).foregroundColor(.white),
             at: CGPoint(x: (x0 + x1) / 2, y: size.height - 26), anchor: .center)
-    }
-
-    private func drawLegend(context: GraphicsContext, size: CGSize) {
-        var y: CGFloat = 10
-        var entries: [(String, Color, Bool)] = curves.map { ($0.name, $0.color, $0.isTarget) }
-        // Phase shares each curve's colour, so the legend just explains the dashes.
-        if !phaseTraces.isEmpty { entries.append(("phase (dashed)", PlotStyle.label, true)) }
-        guard entries.count > 1 else { return }
-        for (name, color, dashed) in entries {
-            var line = Path()
-            line.move(to: CGPoint(x: 10, y: y))
-            line.addLine(to: CGPoint(x: 28, y: y))
-            context.stroke(line, with: .color(color),
-                           style: StrokeStyle(lineWidth: 2, dash: dashed ? [4, 2] : []))
-            context.draw(
-                Text(name).font(PlotStyle.labelFont).foregroundColor(PlotStyle.label),
-                at: CGPoint(x: 33, y: y), anchor: .leading)
-            y += 13
-        }
     }
 
     private func drawCursor(at location: CGPoint, context: GraphicsContext, size: CGSize) {
@@ -380,10 +153,11 @@ struct FRPlotView: View {
         path.addLine(to: CGPoint(x: location.x, y: size.height))
         context.stroke(path, with: .color(PlotStyle.cursor), lineWidth: 1)
 
-        let f = fFor(location.x, size)
+        let f = axis.f(location.x, size.width)
         var readout = f >= 1000 ? String(format: "%.2f kHz", f / 1000) : String(format: "%.1f Hz", f)
         if let main = curves.last(where: { !$0.isTarget }),
-           let idx = nearestIndex(in: main.frequencies, to: f) {
+           let idx = Self.nearestIndex(in: main.frequencies, to: f),
+           idx < main.magnitudesDB.count {
             readout += String(format: "  %.1f dB", main.magnitudesDB[idx])
             // Read phase off the same curve the dB figure came from, so the two
             // numbers under the cursor always describe one measurement.
@@ -398,7 +172,7 @@ struct FRPlotView: View {
             at: CGPoint(x: x, y: 12), anchor: anchor)
     }
 
-    private func nearestIndex(in freqs: [Double], to f: Double) -> Int? {
+    private static func nearestIndex(in freqs: [Double], to f: Double) -> Int? {
         guard !freqs.isEmpty else { return nil }
         var lo = 0
         var hi = freqs.count - 1
@@ -407,6 +181,328 @@ struct FRPlotView: View {
             if freqs[mid] < f { lo = mid + 1 } else { hi = mid }
         }
         return lo
+    }
+}
+
+/// Log-frequency axis maths shared by the plot layer and the cursor overlay.
+struct FRAxis {
+    let fLow: Double
+    let fHigh: Double
+
+    private var logLow: Double { log10(fLow) }
+    private var logSpan: Double { log10(fHigh) - log10(fLow) }
+
+    func x(_ f: Double, _ width: CGFloat) -> CGFloat {
+        CGFloat((log10(f) - logLow) / logSpan) * width
+    }
+
+    func f(_ x: CGFloat, _ width: CGFloat) -> Double {
+        pow(10, logLow + Double(x / width) * logSpan)
+    }
+
+    /// Axis label for a frequency. Handles the zoomed-in cases the old
+    /// `Int(f / 1000)` formatting got wrong — 1200 Hz read as "1k".
+    static func tickLabel(_ f: Double) -> String {
+        if f >= 1000 {
+            let k = f / 1000
+            return k == k.rounded() ? "\(Int(k))k" : String(format: "%.1fk", k)
+        }
+        return f == f.rounded() ? "\(Int(f))" : String(format: "%.1f", f)
+    }
+}
+
+/// The expensive part of the FR plot. Equatable so it only redraws when what it
+/// shows changes — curve arrays compare in O(1) when they're the same storage,
+/// which they are between redraws now that AppModel caches its derived curves.
+struct FRPlotLayer: View, Equatable {
+    let curves: [FRCurve]
+    let showPhase: Bool
+    let unwrapPhase: Bool
+    let fLow: Double
+    let fHigh: Double
+    let dbTop: Double
+    let dbRange: Double
+
+    static func == (a: FRPlotLayer, b: FRPlotLayer) -> Bool {
+        guard a.showPhase == b.showPhase, a.unwrapPhase == b.unwrapPhase,
+              a.fLow == b.fLow, a.fHigh == b.fHigh,
+              a.dbTop == b.dbTop, a.dbRange == b.dbRange,
+              a.curves.count == b.curves.count else { return false }
+        for (x, y) in zip(a.curves, b.curves) {
+            guard x.id == y.id, x.name == y.name, x.color == y.color,
+                  x.isTarget == y.isTarget, x.isCombined == y.isCombined,
+                  x.frequencies == y.frequencies, x.magnitudesDB == y.magnitudesDB,
+                  x.phaseDegrees == y.phaseDegrees else { return false }
+        }
+        return true
+    }
+
+    private var axis: FRAxis { FRAxis(fLow: fLow, fHigh: fHigh) }
+
+    private typealias PhaseTrace = (color: Color, points: [(f: Double, deg: Double)])
+
+    var body: some View {
+        Canvas { context, size in
+            // Built ONCE per draw. Previously this was a computed property that
+            // phaseBounds — and so every single yForPhase call — rebuilt and
+            // re-unwrapped from scratch: O(N²), ~50 s per frame with Unwrap on.
+            let traces = phaseTraces()
+            let bounds = phaseBounds(traces)
+            drawGrid(context: context, size: size, traces: traces, bounds: bounds)
+            drawPhase(traces, bounds: bounds, context: context, size: size)
+            for curve in curves {
+                drawCurve(curve, context: context, size: size)
+            }
+            drawLegend(context: context, hasPhase: !traces.isEmpty)
+        }
+    }
+
+    /// Phase traces, one per curve that carries phase, clipped to the visible band
+    /// and unwrapped if asked.
+    ///
+    /// Clipping *before* unwrapping is deliberate: outside the sweep band the
+    /// deconvolution has nothing to divide by and returns noise, and unwrapping
+    /// through that noise accumulates a bogus offset that corrupts the in-band
+    /// slope. Restricting to what's on screen means zooming into the crossover
+    /// also cleans up the unwrap.
+    private func phaseTraces() -> [PhaseTrace] {
+        guard showPhase else { return [] }
+        return curves.compactMap { curve in
+            guard !curve.phaseDegrees.isEmpty else { return nil }
+            let n = min(curve.frequencies.count, curve.phaseDegrees.count)
+            var freqs: [Double] = []
+            var raw: [Float] = []
+            for i in 0..<n {
+                let f = curve.frequencies[i]
+                if f > fHigh { break }
+                guard f >= fLow else { continue }
+                freqs.append(f)
+                raw.append(curve.phaseDegrees[i])
+            }
+            guard freqs.count > 1 else { return nil }
+            let degs = unwrapPhase ? PhaseUnwrap.degrees(raw) : raw.map(Double.init)
+            return (curve.color, zip(freqs, degs).map { (f: $0.0, deg: $0.1) })
+        }
+    }
+
+    /// Phase axis bounds: fixed ±180° when wrapped, fitted to the data when
+    /// unwrapped (rounded out to whole 90° steps so the gridlines stay meaningful).
+    private func phaseBounds(_ traces: [PhaseTrace]) -> (low: Double, high: Double) {
+        guard unwrapPhase else { return (-180, 180) }
+        var low = Double.greatestFiniteMagnitude
+        var high = -Double.greatestFiniteMagnitude
+        for trace in traces {
+            for point in trace.points {
+                low = min(low, point.deg)
+                high = max(high, point.deg)
+            }
+        }
+        guard low < high else { return (-180, 180) }
+        let pad = max((high - low) * 0.08, 15)
+        return (((low - pad) / 90).rounded(.down) * 90,
+                ((high + pad) / 90).rounded(.up) * 90)
+    }
+
+    /// Up to 5 evenly-spaced labelled phase gridlines across whatever range is in use.
+    private func phaseTicks(_ bounds: (low: Double, high: Double)) -> [Double] {
+        guard unwrapPhase else { return [180, 90, 0, -90, -180] }
+        let span = bounds.high - bounds.low
+        guard span > 0 else { return [0] }
+        let step = max((span / 4 / 90).rounded() * 90, 90)
+        return stride(from: bounds.low, through: bounds.high, by: step).map { $0 }
+    }
+
+    private static let decadeTicks: [Double] = [
+        20, 30, 40, 50, 60, 80, 100, 200, 300, 400, 500, 600, 800,
+        1000, 2000, 3000, 4000, 5000, 6000, 8000, 10_000, 20_000
+    ]
+    private static let labeledTicks: [Double] = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000]
+
+    /// Frequency gridlines for whatever span is visible, and whether each is
+    /// labelled. The fixed decade set thins out badly once you zoom into a
+    /// crossover — 60–90 Hz leaves a single tick and no label at all — so a
+    /// narrow span falls back to evenly-spaced round numbers, all labelled.
+    private var frequencyTicks: [(f: Double, labeled: Bool)] {
+        let inSpan = Self.decadeTicks.filter { $0 >= fLow && $0 <= fHigh }
+        if inSpan.count >= 4 {
+            return inSpan.map { ($0, Self.labeledTicks.contains($0)) }
+        }
+        let target = (fHigh - fLow) / 5
+        guard target > 0 else { return inSpan.map { ($0, true) } }
+        let magnitude = pow(10, log10(target).rounded(.down))
+        let step = [1.0, 2.0, 5.0, 10.0].first { magnitude * $0 >= target }.map { magnitude * $0 }
+            ?? magnitude * 10
+        var ticks: [(f: Double, labeled: Bool)] = []
+        var f = (fLow / step).rounded(.up) * step
+        while f <= fHigh {
+            ticks.append((f, true))
+            f += step
+        }
+        return ticks.isEmpty ? inSpan.map { ($0, true) } : ticks
+    }
+
+    private func yFor(_ db: Double, _ size: CGSize) -> CGFloat {
+        CGFloat((dbTop - db) / dbRange) * size.height
+    }
+
+    private func yForPhase(_ degrees: Double, _ bounds: (low: Double, high: Double), _ size: CGSize) -> CGFloat {
+        let span = bounds.high - bounds.low
+        guard span > 0 else { return size.height / 2 }
+        return CGFloat((bounds.high - degrees) / span) * size.height
+    }
+
+    private func drawGrid(context: GraphicsContext, size: CGSize,
+                          traces: [PhaseTrace], bounds: (low: Double, high: Double)) {
+        for tick in frequencyTicks {
+            let x = axis.x(tick.f, size.width)
+            var path = Path()
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: size.height))
+            context.stroke(path, with: .color(tick.labeled ? PlotStyle.gridMajor : PlotStyle.gridMinor),
+                           lineWidth: tick.labeled ? 1 : 0.5)
+            if tick.labeled {
+                // Keep the label inside the plot: the rightmost tick (e.g. 20k)
+                // sits on the edge, so anchor it trailing instead of leading.
+                let nearRight = x > size.width - 24
+                context.draw(
+                    Text(FRAxis.tickLabel(tick.f)).font(PlotStyle.labelFont).foregroundColor(PlotStyle.label),
+                    at: CGPoint(x: nearRight ? x - 3 : x + 3, y: size.height - 9),
+                    anchor: nearRight ? .trailing : .leading)
+            }
+        }
+        var db = dbTop
+        while db >= dbTop - dbRange {
+            let y = yFor(db, size)
+            var path = Path()
+            path.move(to: CGPoint(x: 0, y: y))
+            path.addLine(to: CGPoint(x: size.width, y: y))
+            context.stroke(path, with: .color(db == 0 ? PlotStyle.gridMajor : PlotStyle.gridMinor),
+                           lineWidth: db == 0 ? 1 : 0.5)
+            context.draw(
+                Text("\(Int(db))").font(PlotStyle.labelFont).foregroundColor(PlotStyle.label),
+                at: CGPoint(x: 4, y: y - 7), anchor: .leading)
+            db -= 10
+        }
+        // Phase axis labels are neutral grey now that each phase trace takes its
+        // own curve's colour — a single cyan axis would imply one cyan trace.
+        if showPhase, !traces.isEmpty {
+            for deg in phaseTicks(bounds) {
+                let y = yForPhase(deg, bounds, size)
+                guard y.isFinite else { continue }
+                let nudge: CGFloat = deg >= bounds.high - 0.5 ? 8 : (deg <= bounds.low + 0.5 ? -8 : 0)
+                context.draw(
+                    Text("\(Int(deg))°").font(PlotStyle.labelFont)
+                        .foregroundColor(PlotStyle.label.opacity(0.9)),
+                    at: CGPoint(x: size.width - 4, y: y + nudge),
+                    anchor: .trailing)
+            }
+        }
+    }
+
+    /// One dashed trace per curve carrying phase, in that curve's own colour, so
+    /// two sources' phase can be followed independently through the crossover.
+    /// Dashed vs solid is what separates phase from magnitude at the same colour.
+    ///
+    /// Thinned to one point per half-pixel column: above ~1 kHz a 64k FFT puts
+    /// hundreds of bins in each pixel, and stroking them all is pure cost.
+    private func drawPhase(_ traces: [PhaseTrace], bounds: (low: Double, high: Double),
+                           context: GraphicsContext, size: CGSize) {
+        for trace in traces {
+            var path = Path()
+            var started = false
+            var lastY: CGFloat? = nil
+            var lastColumn = Int.min
+            for point in trace.points {
+                let p = CGPoint(x: axis.x(point.f, size.width), y: yForPhase(point.deg, bounds, size))
+                guard p.y.isFinite else { continue }
+                let column = Int(p.x * 2)
+                // Wrapped phase jumps the full plot height at ±180 — break the line
+                // there rather than stroking a vertical bar across the graph.
+                // Unwrapped phase is continuous, so it never needs breaking.
+                let wraps = !unwrapPhase && started && lastY.map { abs(p.y - $0) > size.height * 0.5 } ?? false
+                if column == lastColumn && !wraps { continue }
+                lastColumn = column
+                if wraps { started = false }
+                if started {
+                    path.addLine(to: p)
+                } else {
+                    path.move(to: p)
+                    started = true
+                }
+                lastY = p.y
+            }
+            context.stroke(path, with: .color(trace.color.opacity(0.9)),
+                           style: StrokeStyle(lineWidth: 1.1, lineJoin: .round, dash: [3, 2]))
+        }
+    }
+
+    /// Magnitude trace, decimated per pixel column to its first / min / max / last
+    /// value. Peaks and notches survive exactly (the min/max envelope is kept), but
+    /// a 32k-bin curve becomes at most ~4 points per pixel instead of hundreds.
+    private func drawCurve(_ curve: FRCurve, context: GraphicsContext, size: CGSize) {
+        var path = Path()
+        var started = false
+        var column = Int.min
+        var colX: CGFloat = 0
+        var yFirst: CGFloat = 0, yMin: CGFloat = 0, yMax: CGFloat = 0, yLast: CGFloat = 0
+
+        func add(_ y: CGFloat) {
+            let p = CGPoint(x: colX, y: y)
+            if started { path.addLine(to: p) } else { path.move(to: p); started = true }
+        }
+        func flush() {
+            guard column != Int.min else { return }
+            add(yFirst)
+            if yMin != yFirst { add(yMin) }
+            if yMax != yMin { add(yMax) }
+            if yLast != yMax { add(yLast) }
+        }
+
+        let n = min(curve.frequencies.count, curve.magnitudesDB.count)
+        for i in 0..<n {
+            let f = curve.frequencies[i]
+            if f > fHigh { break }
+            guard f >= fLow else { continue }
+            let x = axis.x(f, size.width)
+            let y = yFor(Double(curve.magnitudesDB[i]), size)
+            guard y.isFinite else { continue }
+            let c = Int(x)
+            if c != column {
+                flush()
+                column = c
+                colX = x
+                yFirst = y; yMin = y; yMax = y; yLast = y
+            } else {
+                yMin = max(yMin, y)   // screen y grows downward: "min dB" = larger y
+                yMax = min(yMax, y)
+                yLast = y
+            }
+        }
+        flush()
+
+        let style = StrokeStyle(lineWidth: curve.isTarget || curve.isCombined ? 1.3 : 1.7,
+                                lineJoin: .round,
+                                dash: curve.isTarget ? [6, 3] : [])
+        context.stroke(path, with: .color(curve.color), style: style)
+    }
+
+    private func drawLegend(context: GraphicsContext, hasPhase: Bool) {
+        var y: CGFloat = 10
+        var entries: [(String, Color, Bool)] = curves.map { ($0.name, $0.color, $0.isTarget) }
+        // Phase shares each curve's colour, so the legend just explains the dashes.
+        if hasPhase { entries.append(("phase (dashed)", PlotStyle.label, true)) }
+        guard entries.count > 1 else { return }
+        for (name, color, dashed) in entries {
+            var line = Path()
+            line.move(to: CGPoint(x: 10, y: y))
+            line.addLine(to: CGPoint(x: 28, y: y))
+            context.stroke(line, with: .color(color),
+                           style: StrokeStyle(lineWidth: 2, dash: dashed ? [4, 2] : []))
+            context.draw(
+                Text(name).font(PlotStyle.labelFont).foregroundColor(PlotStyle.label),
+                at: CGPoint(x: 33, y: y), anchor: .leading)
+            y += 13
+        }
     }
 }
 
@@ -443,7 +539,9 @@ struct IRPlotView: View {
                 }
                 .overlay(
                     ScrollZoomCatcher { dy, dx, precise, loc, size, shift in
-                        let unit: Double = precise ? 0.006 : 0.15
+                        // Trackpad step was 0.006 (~3% per tick): zooming 190k samples down
+                        // to a few ms took hundreds of ticks of swiping. 0.015 ≈ 2.5× faster.
+                        let unit: Double = precise ? 0.015 : 0.15
                         if shift {
                             // Vertical (amplitude) magnification.
                             onAmpZoom(exp(Double(dy) * unit))

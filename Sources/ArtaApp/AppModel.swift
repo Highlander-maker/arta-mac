@@ -85,6 +85,15 @@ enum GeneratorMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Zoom/pan state for the FR and IR plots. Observed only by those panels.
+final class PlotViewport: ObservableObject {
+    @Published var irViewStart: Int = 0
+    @Published var irViewLength: Int = 0
+    @Published var irAmpZoom: Double = 1
+    @Published var frLow: Double = FRPlotView.fullLow
+    @Published var frHigh: Double = FRPlotView.fullHigh
+}
+
 final class AppModel: ObservableObject {
 
     // MARK: Devices & measurement settings
@@ -167,10 +176,23 @@ final class AppModel: ObservableObject {
     @Published var markerSample: Int? = nil
 
     // IR zoom/pan: visible window in sample indices. length 0 == full view.
-    @Published var irViewStart: Int = 0
-    @Published var irViewLength: Int = 0
+    // Lives on `viewport` (its own ObservableObject) so a zoom/pan only redraws
+    // the plot panels — publishing it here re-rendered the whole sidebar on every
+    // scroll tick. Proxied so the model's own code reads exactly as before.
+    let viewport = PlotViewport()
+    var irViewStart: Int {
+        get { viewport.irViewStart }
+        set { viewport.irViewStart = newValue }
+    }
+    var irViewLength: Int {
+        get { viewport.irViewLength }
+        set { viewport.irViewLength = newValue }
+    }
     // Vertical (amplitude) magnification — blows up the low-level room decay tail.
-    @Published var irAmpZoom: Double = 1
+    var irAmpZoom: Double {
+        get { viewport.irAmpZoom }
+        set { viewport.irAmpZoom = newValue }
+    }
     // Full-signal peak + direct-sound index, cached so the IR redraw doesn't
     // rescan 190k samples per scroll frame (that was the scroll lag).
     @Published var irPeak: Float = 1
@@ -184,9 +206,9 @@ final class AppModel: ObservableObject {
 
     // MARK: Frequency response state
 
-    @Published var currentFR: FRCurve?
-    @Published var overlays: [FRCurve] = []
-    @Published var smoothing = 6          // 1/n octave; 0 = unsmoothed
+    @Published var currentFR: FRCurve? { didSet { updateDerivedCurves() } }
+    @Published var overlays: [FRCurve] = [] { didSet { updateDerivedCurves() } }
+    @Published var smoothing = 6 { didSet { updateDerivedCurves() } }  // 1/n octave; 0 = unsmoothed
     @Published var gateMs = 200.0
     @Published var gateTailFraction = 0.5 // gate window taper: 0 = uniform, up to Hann50%
     @Published var fftSize = 65536
@@ -204,10 +226,16 @@ final class AppModel: ObservableObject {
     // MARK: FR frequency-axis zoom (right-drag a band on the plot, Esc to reset)
     //
     // The visible span is measurement state, not a view detail: phase unwraps
-    // across whatever is on screen (see FRPlotView.phaseTraces), so zooming into
+    // across whatever is on screen (see FRPlotLayer.phaseTraces), so zooming into
     // the crossover band is what makes phase readable enough to align on.
-    @Published var frLow: Double = FRPlotView.fullLow
-    @Published var frHigh: Double = FRPlotView.fullHigh
+    var frLow: Double {
+        get { viewport.frLow }
+        set { viewport.frLow = newValue }
+    }
+    var frHigh: Double {
+        get { viewport.frHigh }
+        set { viewport.frHigh = newValue }
+    }
 
     var frIsZoomed: Bool { frLow > FRPlotView.fullLow || frHigh < FRPlotView.fullHigh }
 
@@ -220,11 +248,11 @@ final class AppModel: ObservableObject {
 
     /// Delay applied to the live curve, milliseconds. Signed — negative advances
     /// it, which is how you delay the *other* source without re-measuring.
-    @Published var trialDelayMs: Double = 0
-    @Published var showCombined = false
+    @Published var trialDelayMs: Double = 0 { didSet { updateDerivedCurves() } }
+    @Published var showCombined = false { didSet { updateDerivedCurves() } }
     /// Which overlay the live curve is summed against. nil = the most recent one
     /// that carries a complex spectrum.
-    @Published var combineWithID: UUID? = nil
+    @Published var combineWithID: UUID? = nil { didSet { updateDerivedCurves() } }
 
     /// Overlays that can take part in a summation. A `.frd` target loaded from
     /// disk is magnitude and phase only, so it never appears here.
@@ -262,7 +290,32 @@ final class AppModel: ObservableObject {
     /// The live curve as drawn: same magnitude, phase rotated by the trial delay.
     /// A delay doesn't touch magnitude, so only the phase trace moves — which is
     /// the point. Slide until it lies on the overlay's through the crossover.
-    var currentDisplayCurve: FRCurve? {
+    /// Cached: recomputed only when one of its inputs changes (see didSets above),
+    /// not on every SwiftUI pass. As computed properties these re-ran a 32k-bin
+    /// phase rotation + sum + smoothing every time *anything* in the model
+    /// published — a generator slider drag included.
+    @Published private(set) var currentDisplayCurve: FRCurve?
+    @Published private(set) var combinedCurve: FRCurve?
+
+    private func updateDerivedCurves() {
+        let display = computeDisplayCurve()
+        let combined = computeCombinedCurve()
+        // Skip the publish when nothing that can be drawn changed — e.g. a no-op
+        // didSet — so the plot's equality check stays cheap and true.
+        if display?.magnitudesDB != currentDisplayCurve?.magnitudesDB
+            || display?.phaseDegrees != currentDisplayCurve?.phaseDegrees
+            || display?.name != currentDisplayCurve?.name
+            || display?.id != currentDisplayCurve?.id {
+            currentDisplayCurve = display
+        }
+        if combined?.magnitudesDB != combinedCurve?.magnitudesDB
+            || combined?.phaseDegrees != combinedCurve?.phaseDegrees
+            || (combined == nil) != (combinedCurve == nil) {
+            combinedCurve = combined
+        }
+    }
+
+    private func computeDisplayCurve() -> FRCurve? {
         guard let fr = currentFR else { return nil }
         guard trialDelayMs != 0, fr.hasComplexSpectrum else { return fr }
         let shifted = Summation.delayed(
@@ -283,7 +336,7 @@ final class AppModel: ObservableObject {
     /// Smoothed the same way the source curves are, so the three traces are
     /// visually comparable — an unsmoothed sum drawn over two smoothed sources
     /// reads as though the summation itself were ragged.
-    var combinedCurve: FRCurve? {
+    private func computeCombinedCurve() -> FRCurve? {
         guard showCombined, combineBlockedReason == nil,
               let cur = currentFR, let other = combinePartner
         else { return nil }
@@ -341,12 +394,10 @@ final class AppModel: ObservableObject {
     // of them may hold a tap at a time — see startRTA/resumeIdleAudio.
 
     let rta = RTA()
-    @Published var rtaFFTSize = 8192
-    @Published var rtaSmoothing = 6
+    @Published var rtaFFTSize = 16384
     /// Temporal weighting. Fast/Slow are the IEC 61672 SPL-meter time constants
     /// (125 ms / 1 s) — the main lever for a steady, readable display.
     @Published var rtaAveraging: RTASpectrum.Averaging = .fast
-    @Published var rtaPeakHold = false
     /// Whether the RTA *should* be running (i.e. its tab is showing). Kept separate
     /// from `rta.running` so the input can be lent to a sweep and handed back after.
     @Published var rtaWanted = false
@@ -391,9 +442,8 @@ final class AppModel: ObservableObject {
         guard !isMeasuring, !isBursting else { return }
         rta.stop()
         stopMeter()
-        rta.peakHoldEnabled = rtaPeakHold
         rta.start(inputDeviceID: inputDeviceID, channel: inputChannel,
-                  fftSize: rtaFFTSize, smoothing: rtaSmoothing, averaging: rtaAveraging)
+                  fftSize: rtaFFTSize, averaging: rtaAveraging)
     }
 
     func stopRTA() {
@@ -402,7 +452,7 @@ final class AppModel: ObservableObject {
         startMeter()
     }
 
-    /// FFT size, smoothing and averaging are baked in when the engine starts, so a
+    /// FFT size and averaging are baked in when the engine starts, so a
     /// settings change needs a restart to take effect.
     func restartRTAIfRunning() {
         guard rtaWanted else { return }
