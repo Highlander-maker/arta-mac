@@ -246,10 +246,17 @@ final class AppModel: ObservableObject {
     // on, the predicted sum is drawn too, which answers the question phase-match
     // alone can't: how deep is the notch you're left with.
 
+    /// Trial delay state and the derived curves live in their own object so a
+    /// slider drag doesn't republish the whole model (see `TrialDelayModel`).
+    let trial = TrialDelayModel()
+
     /// Delay applied to the live curve, milliseconds. Signed — negative advances
     /// it, which is how you delay the *other* source without re-measuring.
-    @Published var trialDelayMs: Double = 0 { didSet { updateDerivedCurves() } }
-    @Published var showCombined = false { didSet { updateDerivedCurves() } }
+    var trialDelayMs: Double {
+        get { trial.delayMs }
+        set { trial.delayMs = newValue }
+    }
+    @Published var showCombined = true { didSet { updateDerivedCurves() } }
     /// Which overlay the live curve is summed against. nil = the most recent one
     /// that carries a complex spectrum.
     @Published var combineWithID: UUID? = nil { didSet { updateDerivedCurves() } }
@@ -290,84 +297,19 @@ final class AppModel: ObservableObject {
     /// The live curve as drawn: same magnitude, phase rotated by the trial delay.
     /// A delay doesn't touch magnitude, so only the phase trace moves — which is
     /// the point. Slide until it lies on the overlay's through the crossover.
-    /// Cached: recomputed only when one of its inputs changes (see didSets above),
-    /// not on every SwiftUI pass. As computed properties these re-ran a 32k-bin
-    /// phase rotation + sum + smoothing every time *anything* in the model
-    /// published — a generator slider drag included.
-    @Published private(set) var currentDisplayCurve: FRCurve?
-    @Published private(set) var combinedCurve: FRCurve?
+    var currentDisplayCurve: FRCurve? { trial.display }
+    var combinedCurve: FRCurve? { trial.combined }
 
+    /// Hands the trial-delay model whatever it derives its curves from. Cheap to
+    /// call: it recomputes once, and only these inputs (not the slider) land here.
     private func updateDerivedCurves() {
-        let display = computeDisplayCurve()
-        let combined = computeCombinedCurve()
-        // Skip the publish when nothing that can be drawn changed — e.g. a no-op
-        // didSet — so the plot's equality check stays cheap and true.
-        if display?.magnitudesDB != currentDisplayCurve?.magnitudesDB
-            || display?.phaseDegrees != currentDisplayCurve?.phaseDegrees
-            || display?.name != currentDisplayCurve?.name
-            || display?.id != currentDisplayCurve?.id {
-            currentDisplayCurve = display
-        }
-        if combined?.magnitudesDB != combinedCurve?.magnitudesDB
-            || combined?.phaseDegrees != combinedCurve?.phaseDegrees
-            || (combined == nil) != (combinedCurve == nil) {
-            combinedCurve = combined
-        }
-    }
-
-    private func computeDisplayCurve() -> FRCurve? {
-        guard let fr = currentFR else { return nil }
-        guard trialDelayMs != 0, fr.hasComplexSpectrum else { return fr }
-        let shifted = Summation.delayed(
-            hRe: fr.hRe, hIm: fr.hIm, frequencies: fr.frequencies,
-            seconds: trialDelayMs / 1000.0)
-        var out = fr
-        out.name = String(format: "Current %+.2f ms", trialDelayMs)
-        out.hRe = shifted.re
-        out.hIm = shifted.im
-        out.phaseDegrees = Summation.phaseDegrees(
-            re: shifted.re, im: shifted.im, frequencies: fr.frequencies,
-            removingDelay: fr.arrivalSeconds)
-        return out
-    }
-
-    /// Predicted sum of the overlay and the delayed live curve.
-    ///
-    /// Smoothed the same way the source curves are, so the three traces are
-    /// visually comparable — an unsmoothed sum drawn over two smoothed sources
-    /// reads as though the summation itself were ragged.
-    private func computeCombinedCurve() -> FRCurve? {
-        guard showCombined, combineBlockedReason == nil,
-              let cur = currentFR, let other = combinePartner
-        else { return nil }
-
-        let shifted = Summation.delayed(
-            hRe: cur.hRe, hIm: cur.hIm, frequencies: cur.frequencies,
-            seconds: trialDelayMs / 1000.0)
-        guard let summed = Summation.sum(
-            aRe: other.hRe, aIm: other.hIm, bRe: shifted.re, bIm: shifted.im)
-        else { return nil }
-
-        let mags: [Float]
-        if smoothing > 0 {
-            let smoothed = Smoothing.fractionalOctave(
-                power: Summation.power(re: summed.re, im: summed.im),
-                sampleRate: cur.sampleRate, fftSize: cur.fftSize, n: smoothing)
-            mags = Smoothing.powerToDB(smoothed)
-        } else {
-            mags = Summation.magnitudeDB(re: summed.re, im: summed.im)
-        }
-
-        // Referenced to the overlay's arrival so that, with a matching pair and no
-        // trial delay, the combined phase lands on the sources' own phase rather
-        // than an arbitrary offset from it.
-        let phase = Summation.phaseDegrees(
-            re: summed.re, im: summed.im, frequencies: cur.frequencies,
-            removingDelay: other.arrivalSeconds)
-
-        return FRCurve(name: "Combined", frequencies: cur.frequencies,
-                       magnitudesDB: mags, color: PlotStyle.combined,
-                       phaseDegrees: phase, isCombined: true)
+        let partner = combineBlockedReason == nil ? combinePartner : nil
+        trial.setInputs(.init(
+            current: currentFR,
+            partner: showCombined ? partner : nil,
+            reference: partner,
+            overlays: overlays,
+            smoothing: smoothing))
     }
 
     func nudgeTrialDelay(_ ms: Double) {
@@ -401,6 +343,15 @@ final class AppModel: ObservableObject {
     /// Whether the RTA *should* be running (i.e. its tab is showing). Kept separate
     /// from `rta.running` so the input can be lent to a sweep and handed back after.
     @Published var rtaWanted = false
+
+    // MARK: Loudness (R 128 on the console feed + dB(A) on the mic)
+    //
+    // Same one-tap-at-a-time rule as the RTA. The monitor keeps its meters across
+    // a stop/start, so a sweep or a look at another tab pauses the show's
+    // integrated reading rather than wiping it (and flags the gap).
+
+    let loudness = LoudnessMonitor()
+    @Published var loudnessWanted = false
 
     private let engine = MeasurementEngine()
     private let overlayPalette = PlotStyle.overlayPalette
@@ -441,6 +392,9 @@ final class AppModel: ObservableObject {
         // A sweep owns the input while it runs; resumeIdleAudio hands it back after.
         guard !isMeasuring, !isBursting else { return }
         rta.stop()
+        // Tab switches can fire the new tab's onAppear before the old one's
+        // onDisappear, so take the input off the loudness tab explicitly.
+        loudness.stop()
         stopMeter()
         rta.start(inputDeviceID: inputDeviceID, channel: inputChannel,
                   fftSize: rtaFFTSize, averaging: rtaAveraging)
@@ -449,7 +403,7 @@ final class AppModel: ObservableObject {
     func stopRTA() {
         rtaWanted = false
         rta.stop()
-        startMeter()
+        if !loudnessWanted { startMeter() }
     }
 
     /// FFT size and averaging are baked in when the engine starts, so a
@@ -459,10 +413,27 @@ final class AppModel: ObservableObject {
         startRTA()
     }
 
+    // MARK: Loudness
+
+    func startLoudness() {
+        loudnessWanted = true
+        guard !isMeasuring, !isBursting else { return }
+        rta.stop()
+        stopMeter()
+        loudness.stop()
+        loudness.start(inputDeviceID: inputDeviceID)
+    }
+
+    func stopLoudness() {
+        loudnessWanted = false
+        loudness.stop()
+        if !rtaWanted { startMeter() }
+    }
+
     /// Give the input back to whichever live view wants it once a sweep or burst
     /// has finished with it.
     func resumeIdleAudio() {
-        if rtaWanted { startRTA() } else { startMeter() }
+        if loudnessWanted { startLoudness() } else if rtaWanted { startRTA() } else { startMeter() }
     }
 
     /// Preset selection writes the sweep fields; manual edits flip back to Custom.
@@ -660,6 +631,7 @@ final class AppModel: ObservableObject {
         isBursting = true
         statusMessage = String(format: "Bursting — %d cycles @ %.0f Hz...", burstCycles, burstFrequency)
         rta.stop()
+        loudness.stop()
         stopMeter()
 
         let settings = BurstSettings(
@@ -742,6 +714,7 @@ final class AppModel: ObservableObject {
         isMeasuring = true
         statusMessage = "Measuring — playing sweep..."
         rta.stop()
+        loudness.stop()
         stopMeter()
 
         let settings = MeasurementSettings(
@@ -897,16 +870,22 @@ final class AppModel: ObservableObject {
         // sound pre-delay remains as excess linear phase. Removing it leaves the
         // response's own phase — the number that matters for alignment.
         let peakIdx = peakIndex(of: impulseResponse)
-        let preDelay = peakIdx > gateStart ? Double(peakIdx - gateStart) / irSampleRate : 0
-        currentPhase = fr.phaseDegrees(removingDelay: preDelay)
 
         // Re-reference the complex spectrum from the gate start to IR sample 0, so
         // it can be summed against another measurement without the gate position
         // silently becoming the time origin. Removing `arrivalSeconds` from this
-        // reproduces `currentPhase` exactly — the two representations agree.
+        // gives the response's own phase (unsmoothed, identical to
+        // `fr.phaseDegrees(removingDelay: peak − gate start)`).
         let absolute = Summation.delayed(
             hRe: fr.hRe, hIm: fr.hIm, frequencies: freqs,
             seconds: Double(gateStart) / irSampleRate)
+        // Phase gets the same 1/n-octave smoothing as the magnitude, done on the
+        // complex values (never the degrees, which would break at ±180°) — how
+        // Smaart and Open Sound Meter draw it. Smoothing off = raw phase.
+        currentPhase = Summation.smoothedPhaseDegrees(
+            re: absolute.re, im: absolute.im, frequencies: freqs,
+            removingDelay: Double(peakIdx) / irSampleRate,
+            sampleRate: irSampleRate, fftSize: fft, n: smoothing)
 
         currentFR = FRCurve(name: "Current", frequencies: freqs, magnitudesDB: mags,
                             color: PlotStyle.trace, phaseDegrees: currentPhase,

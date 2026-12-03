@@ -99,7 +99,23 @@ Live input spectrum, no sweep — for programme material, noise floors, or a qui
 
 ---
 
-## 07 — Reference
+## 07 — Loudness (R 128 on the desk, dB(A) on the mic)
+
+For shows with a noise limit. Method from Digby & Hill, *Enhanced Sound Level Monitoring at Live Events by Measuring Audio Program Loudness* (IoA 2024): an LAeq,15min only tells you about the last 15 minutes, while a loudness meter on the desk feed tells you where it's heading now.
+
+**Patch (2i2):** desk feed (pre system EQ, e.g. a matrix or aux tap of the mix) → **in 2**, measurement mic → **in 1**. Defaults match this; change them under **Settings**. One input = metered as dual mono, so a mono send reads the same as that mix on a stereo pair. Stereo pair = tick *Stereo pair*.
+
+**Calibrate the mic** (Settings → Mic calibration): put the calibrator on the mic, pick 94 or 114 dB, press *Calibrate*. It refuses an unsteady, clipped or near-silent tone rather than guessing. No calibrator: clear the offset, play steady pink noise, and set offset = reference meter dB(A) − this tab's LAeq 1 s. Until it's calibrated, the mic side reads **dBFS** and says so.
+
+**Calibrate the PA** (the paper's step, during the propagation test): play a test signal that reads the **target LUFS** here (−23 by default), set the system gain so FOH reads your chosen dB(A), and enter that under *PA set so −23 LUFS = … dB(A)*. That lines the two traces up on the history graph; if the system is calibrated they should track each other.
+
+**On the show:** mix to the **S** (3 s) bar and number. **I** integrates the show (gated, so quiet gaps don't drag it down); *Pause* between acts if you want, *Reset* for a new set. Right side: rolling **LAeq,15min** with headroom to the limit, LAeq 1 s / 1 min, LCeq,15min and **C − A** (bass weight). Scale: EBU +9 (−18 to +9 LU around target) or +18.
+
+> ⚠️ **Don't touch the interface gain after calibrating** — the LUFS numbers move with it. Leaving this tab or running a sweep pauses metering; the integrated reading keeps what it had and is flagged as having gaps. Clipping on either input is flagged; readings are invalid while it shows.
+
+---
+
+## 08 — Reference
 
 ### Keyboard
 

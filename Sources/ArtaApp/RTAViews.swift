@@ -3,30 +3,36 @@ import ArtaDSP
 
 // MARK: - Style
 //
-// The RTA is styled after a dedicated analyser app rather than the rest of
-// smARTA's panels: pure black plot, a solid filled spectrum, quiet grey type,
-// dark control chrome around it. Readable at a glance from across a room.
+// Styled after the analyser people know from FOH (Smaart): a charcoal plot well
+// with a visible grid, a soft mint live trace with a crisp edge, pastel
+// see-through reference traces, quiet grey type, dark control chrome around it.
+// Every line is drawn on whole device pixels (see `Crisp`) so it stays sharp on
+// a 1x external monitor as well as Retina.
 
 enum RTAStyle {
-    static let plotBG = Color(white: 0.015)
+    static let plotBG = Color(red: 0.042, green: 0.045, blue: 0.052)
     static let chrome = Color(white: 0.075)
     static let chromeRaised = Color(white: 0.12)
-    static let hairline = Color.white.opacity(0.09)
-    static let grid = Color.white.opacity(0.07)
-    static let gridStrong = Color.white.opacity(0.13)
-    static let text = Color(white: 0.82)
-    static let dim = Color(white: 0.48)
-    static let green = Color(red: 0.11, green: 0.70, blue: 0.24)
-    static let greenEdge = Color(red: 0.36, green: 0.92, blue: 0.44)
-    static let greenText = Color(red: 0.30, green: 0.88, blue: 0.38)
-    static let accent = Color(red: 1.00, green: 0.62, blue: 0.16)
-    static let target = Color(red: 0.94, green: 0.22, blue: 0.20)
-    static let peakHold = Color.white.opacity(0.62)
-    static let crosshair = Color.white.opacity(0.32)
+    static let hairline = Color.white.opacity(0.10)
+    static let grid = Color.white.opacity(0.085)
+    static let gridStrong = Color.white.opacity(0.17)
+    static let plotFrame = Color.white.opacity(0.16)
+    static let text = Color(white: 0.86)
+    static let dim = Color(white: 0.52)
+    /// Live spectrum: soft mint fill, deeper mint edge.
+    static let mint = Color(red: 0.58, green: 0.91, blue: 0.73)
+    static let mintEdge = Color(red: 0.30, green: 0.72, blue: 0.50)
+    /// Meters and "good" states.
+    static let green = Color(red: 0.27, green: 0.80, blue: 0.47)
+    static let greenText = Color(red: 0.45, green: 0.90, blue: 0.62)
+    static let accent = Color(red: 1.00, green: 0.64, blue: 0.24)
+    static let target = Color(red: 0.96, green: 0.30, blue: 0.27)
+    static let peakHold = Color.white.opacity(0.70)
+    static let crosshair = Color.white.opacity(0.30)
 
-    static let tiny = Font.system(size: 9, weight: .medium, design: .monospaced)
+    static let tiny = Font.system(size: 10, weight: .medium).monospacedDigit()
     static let small = Font.system(size: 11, weight: .medium)
-    static let readout = Font.system(size: 11, weight: .semibold, design: .monospaced)
+    static let readout = Font.system(size: 11, weight: .semibold).monospacedDigit()
 
     static func bandingLabel(_ b: Int) -> String { "1/\(b) Oct" }
     static func hz(_ f: Double) -> String {
@@ -274,7 +280,7 @@ private struct RTALevelColumn: View {
             .help("Click to reset Max")
             .padding(.top, 6)
 
-            RTAMeter(level: rta.overallDB, max: rta.maxDB)
+            RTAMeter(level: rta.overallDB, max: rta.maxDB, live: rta.running && !rta.paused)
                 .padding(.top, 14)
                 .padding(.bottom, 12)
         }
@@ -293,64 +299,71 @@ private struct RTALevelColumn: View {
     }
 
     private func levelText(_ db: Float) -> String {
-        db <= -150 ? "—" : String(format: "%.1f", db)
+        db <= -150 ? "—" : String(format: "%.1f", db).replacingOccurrences(of: "-", with: "−")
     }
 }
 
 /// Vertical bar meter, −60…0 dBFS: green, amber from −12, red from −3, with a
-/// max tick.
+/// max tick. Glides at the display's frame rate while the RTA is live.
 private struct RTAMeter: View {
+    @Environment(\.displayScale) private var scale
     let level: Float
     let max: Float
+    let live: Bool
+    @State private var glide = Glide(rise: 0.015, fall: 0.12)
     private let floor: Float = -60
 
     var body: some View {
-        Canvas { context, size in
-            let barX: CGFloat = 30
-            let barW: CGFloat = 14
-            let h = size.height
-            func y(_ db: Float) -> CGFloat {
-                CGFloat((min(Swift.max(db, floor), 0) / floor)) * h
-            }
-            // Scale
-            var db: Float = 0
-            while db >= floor {
-                let yy = y(db)
-                context.draw(Text(String(format: "%.0f", db)).font(RTAStyle.tiny)
-                    .foregroundColor(RTAStyle.dim), at: CGPoint(x: barX - 6, y: yy), anchor: .trailing)
-                var tick = Path()
-                tick.move(to: CGPoint(x: barX - 3, y: yy))
-                tick.addLine(to: CGPoint(x: barX, y: yy))
-                context.stroke(tick, with: .color(RTAStyle.grid), lineWidth: 1)
-                db -= 6
-            }
-            // Track
-            let track = CGRect(x: barX, y: 0, width: barW, height: h)
-            context.fill(Path(roundedRect: track, cornerRadius: 3), with: .color(Color.white.opacity(0.05)))
-            // Fill
-            let top = y(level)
-            if level > floor {
-                let rect = CGRect(x: barX, y: top, width: barW, height: h - top)
-                let gradient = Gradient(stops: [
-                    .init(color: .red, location: 0),
-                    .init(color: .red, location: CGFloat(3 / -floor)),
-                    .init(color: RTAStyle.accent, location: CGFloat(3 / -floor) + 0.001),
-                    .init(color: RTAStyle.accent, location: CGFloat(12 / -floor)),
-                    .init(color: RTAStyle.green, location: CGFloat(12 / -floor) + 0.001),
-                    .init(color: RTAStyle.green, location: 1),
-                ])
-                context.clip(to: Path(roundedRect: track, cornerRadius: 3))
-                context.fill(Path(rect), with: .linearGradient(
-                    gradient, startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: h)))
-            }
-            // Max tick
-            if max > floor {
-                let my = y(max)
-                context.fill(Path(CGRect(x: barX, y: my - 1, width: barW, height: 2)),
-                             with: .color(.white.opacity(0.85)))
+        Group {
+            if live {
+                TimelineView(.animation) { tl in
+                    Canvas { context, size in
+                        draw(context, size, glide.step(toward: [level], at: tl.date)[0])
+                    }
+                }
+            } else {
+                Canvas { context, size in draw(context, size, level) }
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private func draw(_ context: GraphicsContext, _ size: CGSize, _ level: Float) {
+        let c = Crisp(scale: scale)
+        let barX: CGFloat = 30
+        let barW: CGFloat = 14
+        let h = size.height
+        func y(_ db: Float) -> CGFloat {
+            CGFloat((min(Swift.max(db, floor), 0) / floor)) * h
+        }
+        // Scale
+        var db: Float = 0
+        while db >= floor {
+            let yy = y(db)
+            c.text(context, Text(String(format: "%.0f", db).replacingOccurrences(of: "-", with: "−"))
+                        .font(RTAStyle.tiny).foregroundColor(RTAStyle.dim),
+                   at: CGPoint(x: barX - 7, y: yy), anchor: .trailing)
+            c.hLine(context, y: yy, from: barX - 4, to: barX, color: RTAStyle.gridStrong)
+            db -= 6
+        }
+        // Track
+        let track = c.rect(CGRect(x: barX, y: 0, width: barW, height: h))
+        context.fill(Path(track), with: .color(Color.white.opacity(0.06)))
+        // Fill: three solid zones with hard, pixel-aligned joins.
+        if level > floor {
+            let zones: [(Float, Float, Color)] = [(floor, -12, RTAStyle.green), (-12, -3, RTAStyle.accent),
+                                                  (-3, 0, RTAStyle.target)]
+            for (lo, hi, color) in zones where level > lo {
+                let top = c.edge(y(Swift.min(level, hi))), bottom = c.edge(y(lo))
+                context.fill(Path(CGRect(x: track.minX, y: top, width: track.width, height: bottom - top)),
+                             with: .color(color))
+            }
+        }
+        // Max tick
+        if max > floor {
+            c.hLine(context, y: y(max), from: track.minX, to: track.maxX,
+                    color: .white.opacity(0.9), pixels: 2 * c.scale)
+        }
     }
 }
 
@@ -358,6 +371,7 @@ private struct RTAMeter: View {
 
 private struct RTAPlot: View {
     @Environment(\.rtaOffscreen) private var offscreen
+    @Environment(\.displayScale) private var scale
     @ObservedObject var rta: RTA
     let target: FRCurve?
     @Binding var dbTop: Double
@@ -372,14 +386,15 @@ private struct RTAPlot: View {
             RTAPlotLayer(
                 bands: rta.bands, levels: rta.levelsDB, peakHold: rta.peakHoldDB,
                 traces: rta.traces.filter(\.shown), target: target,
-                peakIndex: rta.peakIndex, geometry: geometry)
+                peakIndex: rta.peakIndex, geometry: geometry,
+                live: !offscreen && rta.running && !rta.paused)
             Canvas { context, size in
                 guard let hover else { return }
                 drawHover(at: hover, geometry: geometry, context: context, size: size)
             }
             .allowsHitTesting(false)
         }
-        .background(RTAStyle.plotBG)
+        .background(RTAStyle.chrome)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             switch phase {
@@ -425,10 +440,7 @@ private struct RTAPlot: View {
             if d < bestD { bestD = d; best = i }
         }
         let x = g.x(rta.bands.centers[best], plot)
-        var line = Path()
-        line.move(to: CGPoint(x: x, y: plot.minY))
-        line.addLine(to: CGPoint(x: x, y: plot.maxY))
-        context.stroke(line, with: .color(Color.white.opacity(0.5)), lineWidth: 1)
+        Crisp(scale: scale).vLine(context, x: x, from: plot.minY, to: plot.maxY, color: Color.white.opacity(0.5))
 
         var text = RTAStyle.hz(rta.bands.centers[best])
         if best < rta.levelsDB.count, rta.levelsDB[best] > -150 {
@@ -472,8 +484,10 @@ struct RTAGeometry: Equatable {
     }
 }
 
-/// Grid, filled spectra, peak hold, target and peak crosshair.
+/// Grid, filled spectra, peak hold, target and peak crosshair. While live it
+/// redraws every display frame, easing toward the latest spectrum (`Glide`).
 private struct RTAPlotLayer: View {
+    @Environment(\.displayScale) private var scale
     let bands: OctaveBandSet
     let levels: [Float]
     let peakHold: [Float]
@@ -481,6 +495,9 @@ private struct RTAPlotLayer: View {
     let target: FRCurve?
     let peakIndex: Int?
     let geometry: RTAGeometry
+    let live: Bool
+    @State private var levelGlide = Glide(rise: 0.02, fall: 0.06)
+    @State private var peakGlide = Glide(rise: 0.03, fall: 0.03)
 
     private static let freqLabels: [(Double, String)] = [
         (31.5, "31.5"), (63, "63"), (125, "125"), (250, "250"), (500, "500"),
@@ -488,105 +505,141 @@ private struct RTAPlotLayer: View {
     ]
 
     var body: some View {
-        Canvas { context, size in
-            let g = geometry
-            let plot = g.plotRect(size)
-            drawGrid(context, plot)
-
-            var inner = context
-            inner.clip(to: Path(plot))
-            for t in traces where t.levelsDB.count == bands.count {
-                inner.fill(fillPath(t.levelsDB, plot), with: .color(t.color.opacity(0.88)))
+        if live {
+            TimelineView(.animation) { tl in
+                Canvas { context, size in
+                    draw(context, size,
+                         levels: levelGlide.step(toward: levels, at: tl.date),
+                         peakHold: peakGlide.step(toward: peakHold, at: tl.date))
+                }
             }
-            if levels.count == bands.count {
-                inner.fill(fillPath(levels, plot), with: .color(RTAStyle.green))
-                inner.stroke(edgePath(levels, plot), with: .color(RTAStyle.greenEdge.opacity(0.9)),
-                             lineWidth: 1)
-            }
-            if peakHold.count == bands.count {
-                inner.stroke(edgePath(peakHold, plot), with: .color(RTAStyle.peakHold), lineWidth: 1)
-            }
-            if let target { drawTarget(target, inner, plot) }
-            if let i = peakIndex, i < levels.count {
-                let x = g.x(bands.centers[i], plot)
-                let y = g.y(Double(levels[i]), plot)
-                var cross = Path()
-                cross.move(to: CGPoint(x: x, y: plot.minY)); cross.addLine(to: CGPoint(x: x, y: plot.maxY))
-                cross.move(to: CGPoint(x: plot.minX, y: y)); cross.addLine(to: CGPoint(x: plot.maxX, y: y))
-                inner.stroke(cross, with: .color(RTAStyle.crosshair), lineWidth: 0.75)
-            }
+        } else {
+            Canvas { context, size in draw(context, size, levels: levels, peakHold: peakHold) }
         }
     }
 
-    private func drawGrid(_ context: GraphicsContext, _ plot: CGRect) {
+    private func draw(_ context: GraphicsContext, _ size: CGSize, levels: [Float], peakHold: [Float]) {
+        let g = geometry
+        let c = Crisp(scale: scale)
+        let plot = c.rect(g.plotRect(size))
+        context.fill(Path(plot), with: .color(RTAStyle.plotBG))
+        drawGrid(context, plot, c)
+
+        var inner = context
+        inner.clip(to: Path(plot))
+        let shownTraces = traces.filter { $0.levelsDB.count == bands.count }
+        // Reference traces underneath, see-through, so the live trace reads on top.
+        for t in shownTraces {
+            inner.fill(fillPath(t.levelsDB, plot, c), with: .color(t.color.opacity(0.78)))
+        }
+        if levels.count == bands.count {
+            inner.fill(fillPath(levels, plot, c), with: .linearGradient(
+                Gradient(colors: [RTAStyle.mint, RTAStyle.mint.opacity(0.80)]),
+                startPoint: CGPoint(x: 0, y: plot.minY), endPoint: CGPoint(x: 0, y: plot.maxY)))
+        }
+        // Outlines on top: a reference stays visible even where it sits under the live fill.
+        for t in shownTraces {
+            inner.stroke(edgePath(t.levelsDB, plot, c), with: .color(t.color),
+                         style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+        }
+        if levels.count == bands.count {
+            // Soft drop shadow under the live line, so the trace reads as a raised edge.
+            let edge = edgePath(levels, plot, c)
+            inner.drawLayer { layer in
+                layer.addFilter(.shadow(color: .black.opacity(0.6), radius: 3.5, x: 0, y: 2.5))
+                layer.stroke(edge, with: .color(RTAStyle.mintEdge),
+                             style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+            }
+        }
+        if peakHold.count == bands.count {
+            inner.stroke(edgePath(peakHold, plot, c), with: .color(RTAStyle.peakHold),
+                         style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+        }
+        if let target { drawTarget(target, inner, plot) }
+        if let i = peakIndex, i < levels.count {
+            let x = g.x(bands.centers[i], plot)
+            let y = g.y(Double(levels[i]), plot)
+            c.vLine(inner, x: x, from: plot.minY, to: plot.maxY, color: RTAStyle.crosshair)
+            c.hLine(inner, y: y, from: plot.minX, to: plot.maxX, color: RTAStyle.crosshair)
+        }
+        c.frame(context, plot, color: RTAStyle.plotFrame)
+    }
+
+    private func drawGrid(_ context: GraphicsContext, _ plot: CGRect, _ c: Crisp) {
         let g = geometry
         let step: Double = g.dbRange > 100 ? 12 : (g.dbRange > 40 ? 6 : 3)
         var db = (g.dbTop / step).rounded(.down) * step
         while db >= g.dbTop - g.dbRange - 0.001 {
             let y = g.y(db, plot)
-            var p = Path()
-            p.move(to: CGPoint(x: plot.minX, y: y)); p.addLine(to: CGPoint(x: plot.maxX, y: y))
-            context.stroke(p, with: .color(RTAStyle.grid), lineWidth: 1)
-            context.draw(Text(String(format: "%.0f", db)).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim),
-                         at: CGPoint(x: plot.minX - 6, y: y), anchor: .trailing)
+            c.hLine(context, y: y, from: plot.minX, to: plot.maxX, color: RTAStyle.grid)
+            c.text(context, Text(String(format: "%.0f", db).replacingOccurrences(of: "-", with: "−"))
+                        .font(RTAStyle.tiny).foregroundColor(RTAStyle.dim),
+                   at: CGPoint(x: plot.minX - 6, y: y), anchor: .trailing)
             db -= step
         }
         for (f, label) in Self.freqLabels {
             let x = g.x(f, plot)
-            var p = Path()
-            p.move(to: CGPoint(x: x, y: plot.minY)); p.addLine(to: CGPoint(x: x, y: plot.maxY))
-            context.stroke(p, with: .color(f == 1000 ? RTAStyle.gridStrong : RTAStyle.grid), lineWidth: 1)
-            context.draw(Text(label).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim),
-                         at: CGPoint(x: x, y: plot.maxY + 10), anchor: .center)
+            c.vLine(context, x: x, from: plot.minY, to: plot.maxY,
+                    color: f == 1000 ? RTAStyle.gridStrong : RTAStyle.grid)
+            c.text(context, Text(label).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim),
+                   at: CGPoint(x: x, y: plot.maxY + 10), anchor: .center)
         }
-        context.stroke(Path(plot), with: .color(RTAStyle.hairline), lineWidth: 1)
     }
 
-    /// Coarse banding (≤ 1/6) draws flat-topped bands — separate bars with a
-    /// hairline gap at 1/1 and 1/3 — finer banding a continuous curve through the
-    /// band centres. Both closed down to the floor and filled.
-    private func fillPath(_ db: [Float], _ plot: CGRect) -> Path {
+    /// Coarse banding (≤ 1/3) draws separate flat-topped bars with a gap, 1/6 a
+    /// stepped outline, finer banding a smooth curve through the band centres.
+    /// Bars and steps land on whole pixels; all are closed to the floor and filled.
+    private func fillPath(_ db: [Float], _ plot: CGRect, _ c: Crisp) -> Path {
         let g = geometry
         var path = Path()
         let floorY = plot.maxY + 2
         if bands.fraction <= 3 {
-            let gap: CGFloat = bands.fraction == 1 ? 3 : 1.5
+            let gap: CGFloat = bands.fraction == 1 ? 3 : 2
             for i in 0..<bands.count where db[i] > -150 {
-                let x0 = g.x(bands.lower[i], plot) + gap / 2
-                let x1 = g.x(bands.upper[i], plot) - gap / 2
-                let y = min(g.y(Double(db[i]), plot), floorY)
-                path.addRect(CGRect(x: x0, y: y, width: max(x1 - x0, 1), height: floorY - y))
+                let x0 = c.edge(g.x(bands.lower[i], plot) + gap / 2)
+                let x1 = c.edge(g.x(bands.upper[i], plot) - gap / 2)
+                let y = c.edge(min(g.y(Double(db[i]), plot), floorY))
+                path.addRect(CGRect(x: x0, y: y, width: max(x1 - x0, c.pixel), height: floorY - y))
             }
             return path
         }
-        let pts = profile(db, plot)
+        let pts = profile(db, plot, c)
         guard let first = pts.first, let last = pts.last else { return path }
         path.move(to: CGPoint(x: first.x, y: floorY))
-        for p in pts { path.addLine(to: p) }
+        addProfile(pts, to: &path, startNewSubpath: false)
         path.addLine(to: CGPoint(x: last.x, y: floorY))
         path.closeSubpath()
         return path
     }
 
-    private func edgePath(_ db: [Float], _ plot: CGRect) -> Path {
+    private func edgePath(_ db: [Float], _ plot: CGRect, _ c: Crisp) -> Path {
         var path = Path()
-        let pts = profile(db, plot)
-        guard let first = pts.first else { return path }
-        path.move(to: first)
-        for p in pts.dropFirst() { path.addLine(to: p) }
+        addProfile(profile(db, plot, c), to: &path, startNewSubpath: true)
         return path
     }
 
-    /// The top outline: stepped for coarse banding, centre-to-centre for fine.
-    private func profile(_ db: [Float], _ plot: CGRect) -> [CGPoint] {
+    private var smooth: Bool { bands.fraction > 6 }
+
+    private func addProfile(_ pts: [CGPoint], to path: inout Path, startNewSubpath: Bool) {
+        if smooth {
+            MonotoneCurve.add(pts, to: &path, startNewSubpath: startNewSubpath)
+        } else if let first = pts.first {
+            if startNewSubpath { path.move(to: first) } else { path.addLine(to: first) }
+            for p in pts.dropFirst() { path.addLine(to: p) }
+        }
+    }
+
+    /// The top outline: stepped (on whole pixels) for coarse banding,
+    /// centre-to-centre for fine.
+    private func profile(_ db: [Float], _ plot: CGRect, _ c: Crisp) -> [CGPoint] {
         let g = geometry
         var pts: [CGPoint] = []
         let floorDB = geometry.dbTop - geometry.dbRange - 6
-        if bands.fraction <= 6 {
+        if !smooth {
             for i in 0..<bands.count {
-                let y = g.y(Double(max(db[i], Float(floorDB))), plot)
-                pts.append(CGPoint(x: g.x(bands.lower[i], plot), y: y))
-                pts.append(CGPoint(x: g.x(bands.upper[i], plot), y: y))
+                let y = c.edge(g.y(Double(max(db[i], Float(floorDB))), plot))
+                pts.append(CGPoint(x: c.edge(g.x(bands.lower[i], plot)), y: y))
+                pts.append(CGPoint(x: c.edge(g.x(bands.upper[i], plot)), y: y))
             }
         } else {
             for i in 0..<bands.count {
@@ -817,7 +870,7 @@ private struct TraceRow: View {
     var body: some View {
         HStack(spacing: 8) {
             if offscreen {
-                Capsule().fill(trace.shown ? RTAStyle.green : Color.white.opacity(0.2))
+                Capsule().fill(trace.shown ? RTAStyle.mintEdge : Color.white.opacity(0.2))
                     .frame(width: 26, height: 15)
                     .overlay(Circle().fill(.white).padding(2), alignment: trace.shown ? .trailing : .leading)
                     .frame(width: 36, alignment: .leading)
@@ -827,7 +880,7 @@ private struct TraceRow: View {
             Toggle("", isOn: Binding(get: { trace.shown }, set: { rta.setShown(trace.id, $0) }))
                 .toggleStyle(.switch)
                 .controlSize(.mini)
-                .tint(RTAStyle.green)
+                .tint(RTAStyle.mintEdge)
                 .labelsHidden()
                 .frame(width: 36, alignment: .leading)
             TextField("Name", text: $name, onCommit: { rta.rename(trace.id, name) })

@@ -8,6 +8,7 @@ struct MainView: View {
     enum Tab: String, CaseIterable {
         case frequencyResponse = "Frequency Response"
         case rta = "RTA"
+        case loudness = "Loudness"
         case impulse = "Impulse Response"
         case analysis = "Analysis"
         case toneBurst = "Tone Burst"
@@ -25,7 +26,7 @@ struct MainView: View {
                         ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 700)
+                    .frame(maxWidth: 780)
 
                     Spacer()
                     MeasurementReadouts()
@@ -38,6 +39,7 @@ struct MainView: View {
                 switch tab {
                 case .frequencyResponse: FRPanel()
                 case .rta: RTAPanel()
+                case .loudness: LoudnessPanel()
                 case .impulse: IRPanel()
                 case .analysis: AnalysisPanel()
                 case .toneBurst: BurstPanel()
@@ -525,8 +527,9 @@ struct FRPanel: View {
                     .padding(.vertical, 6)
             }
 
-            FRPlotView(
-                curves: allCurves,
+            FRPlotHost(
+                trial: model.trial,
+                overlays: model.overlays,
                 showPhase: model.showPhase,
                 unwrapPhase: model.phaseUnwrap,
                 fLow: model.frLow,
@@ -544,31 +547,14 @@ struct FRPanel: View {
     @ViewBuilder
     private var trialDelayRow: some View {
         HStack(spacing: 10) {
-            Text("Trial delay")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            Slider(value: $model.trialDelayMs, in: -50...50)
-                .frame(minWidth: 140)
-
-            Text(String(format: "%+.2f ms · %+.2f m", model.trialDelayMs,
-                        Acoustics.distanceMeters(forDeltaMs: model.trialDelayMs)))
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .frame(width: 148, alignment: .leading)
-
-            Button("−") { model.nudgeTrialDelay(-0.05) }
-                .help("Nudge 0.05 ms earlier")
-            Button("+") { model.nudgeTrialDelay(0.05) }
-                .help("Nudge 0.05 ms later")
-            Button("Zero") { model.zeroTrialDelay() }
-                .disabled(model.trialDelayMs == 0)
+            TrialDelayControls(trial: model.trial)
 
             Divider().frame(height: 16)
 
-            Toggle("Combine", isOn: $model.showCombined)
+            Toggle("Sum", isOn: $model.showCombined)
                 .toggleStyle(.checkbox)
                 .disabled(model.combinePartner == nil)
-                .help("Draw the predicted sum of the overlay and the delayed live curve")
+                .help("Draw the vector sum of the overlay and the live curve after delay, gain and flip, in both phase and magnitude")
 
             if model.showCombined, model.combinableOverlays.count > 1 {
                 Picker("with", selection: $model.combineWithID) {
@@ -590,20 +576,128 @@ struct FRPanel: View {
         }
     }
 
-    private var allCurves: [FRCurve] {
-        var curves = model.overlays
-        // The delayed version of the live curve, so the phase trace follows the
-        // slider. Identical to `currentFR` when the trial delay is zero.
-        if let current = model.currentDisplayCurve { curves.append(current) }
-        if let combined = model.combinedCurve { curves.append(combined) }
-        return curves
-    }
-
     private var zoomLabel: String {
         func fmt(_ f: Double) -> String {
             f >= 1000 ? String(format: "%.1fk", f / 1000) : String(format: "%.0f", f)
         }
         return "\(fmt(model.frLow))–\(fmt(model.frHigh)) Hz"
+    }
+}
+
+/// The FR plot, observing the trial-delay model directly: a slider drag
+/// redraws this and nothing else. Overlays are the plot's static layer (they
+/// don't move while you drag); the delayed live curve and the predicted sum
+/// are the moving layer.
+struct FRPlotHost: View {
+    @ObservedObject var trial: TrialDelayModel
+    let overlays: [FRCurve]
+    let showPhase: Bool
+    let unwrapPhase: Bool
+    let fLow: Double
+    let fHigh: Double
+    let onZoomToRange: (Double, Double) -> Void
+    let onResetZoom: () -> Bool
+    /// Magnitude window: scroll moves it, shift-scroll zooms, double-click fits.
+    @State private var dbTop: Double = 20
+    @State private var dbRange: Double = 80
+    @State private var fitted = false
+
+    var body: some View {
+        var moving: [FRCurve] = []
+        // The trimmed version of the live curve, so its phase follows the
+        // controls. Identical to `currentFR` with no delay, gain or flip.
+        if let current = trial.display { moving.append(current) }
+        if let combined = trial.combined { moving.append(combined) }
+        return FRPlotView(
+            staticCurves: trial.overlays, movingCurves: moving,
+            showPhase: showPhase, unwrapPhase: unwrapPhase,
+            fLow: fLow, fHigh: fHigh, dbTop: dbTop, dbRange: dbRange,
+            onZoomToRange: onZoomToRange, onResetZoom: onResetZoom,
+            onScrollDB: { dy, precise, shift in
+                if shift {
+                    dbRange = min(max(dbRange * exp(-Double(dy) * (precise ? 0.01 : 0.08)), 12), 150)
+                } else {
+                    dbTop = min(max(dbTop + Double(dy) * (precise ? 0.25 : 3), -150), 60)
+                }
+            },
+            onFitDB: { fit(moving) },
+            phaseCaption: trial.referenceName.map { "PHASE  ·  ref: \($0) arrival" } ?? "PHASE")
+            .onAppear { if !fitted, fit(moving) { fitted = true } }
+            .onChange(of: trial.display?.id) { _ in
+                if !fitted, fit(overlays + [trial.display].compactMap { $0 }) { fitted = true }
+            }
+    }
+
+    /// A ±18 dB window (36 dB, 3 dB grid — Open Sound Meter's view) centred
+    /// on the curves' median level between 100 Hz and 10 kHz.
+    @discardableResult
+    private func fit(_ moving: [FRCurve]) -> Bool {
+        var levels: [Float] = []
+        for c in overlays + moving where !c.isTarget {
+            for (i, f) in c.frequencies.enumerated() where f >= 100 && f <= 10_000 && i < c.magnitudesDB.count {
+                if i % 8 == 0, c.magnitudesDB[i] > -150 { levels.append(c.magnitudesDB[i]) }
+            }
+        }
+        guard !levels.isEmpty else { return false }
+        levels.sort()
+        let mid = Double(levels[levels.count / 2])
+        dbRange = 36
+        dbTop = ((mid + 18) / 3).rounded() * 3
+        return true
+    }
+}
+
+/// Slider, readout and nudges for the trial delay — its own view, observing
+/// only the trial-delay model, so dragging doesn't re-run the whole panel.
+struct TrialDelayControls: View {
+    @ObservedObject var trial: TrialDelayModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("Trial delay")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Slider(value: $trial.delayMs, in: -50...50)
+                .frame(minWidth: 140)
+
+            Text(String(format: "%+.2f ms · %+.2f m", trial.delayMs,
+                        Acoustics.distanceMeters(forDeltaMs: trial.delayMs))
+                    .replacingOccurrences(of: "-", with: "−"))
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .frame(width: 148, alignment: .leading)
+
+            Button("−") { nudge(-0.05) }
+                .help("Nudge 0.05 ms earlier")
+            Button("+") { nudge(0.05) }
+                .help("Nudge 0.05 ms later")
+            Button("Zero") { trial.delayMs = 0 }
+                .disabled(trial.delayMs == 0)
+
+            Divider().frame(height: 16)
+
+            Text("Gain")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Button("−") { trial.gainDB = max(((trial.gainDB - 0.5) * 2).rounded() / 2, -24) }
+                .help("Live curve 0.5 dB down")
+            Text(String(format: "%+.1f dB", trial.gainDB).replacingOccurrences(of: "-", with: "−"))
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .frame(width: 54)
+                .onTapGesture(count: 2) { trial.gainDB = 0 }
+                .help("Double-click for 0 dB")
+            Button("+") { trial.gainDB = min(((trial.gainDB + 0.5) * 2).rounded() / 2, 24) }
+                .help("Live curve 0.5 dB up")
+            Toggle(isOn: $trial.inverted) {
+                Label("Flip", systemImage: "arrow.up.arrow.down")
+            }
+            .toggleStyle(.button)
+            .help("Flip the live curve's polarity before summing")
+        }
+    }
+
+    private func nudge(_ ms: Double) {
+        trial.delayMs = min(max(((trial.delayMs + ms) * 100).rounded() / 100, -100), 100)
     }
 }
 

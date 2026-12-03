@@ -25,13 +25,14 @@ struct RTATrace: Identifiable {
 /// (no engine restart) and captured traces re-band along with the live one.
 final class RTA: ObservableObject {
     static let bandingChoices = [1, 3, 6, 12, 24, 48]
+    /// Pastel reference colours, so captures sit softly under the mint live trace.
     static let tracePalette: [Color] = [
-        Color(red: 0.25, green: 0.45, blue: 0.98),   // blue
-        Color(red: 0.95, green: 0.45, blue: 0.13),   // orange
-        Color(red: 0.70, green: 0.35, blue: 0.92),   // purple
-        Color(red: 0.20, green: 0.78, blue: 0.86),   // cyan
-        Color(red: 0.94, green: 0.80, blue: 0.24),   // yellow
-        Color(red: 0.95, green: 0.38, blue: 0.64),   // pink
+        Color(red: 1.00, green: 0.70, blue: 0.42),   // peach
+        Color(red: 0.52, green: 0.70, blue: 1.00),   // sky
+        Color(red: 0.80, green: 0.62, blue: 1.00),   // lavender
+        Color(red: 0.98, green: 0.88, blue: 0.48),   // butter
+        Color(red: 0.98, green: 0.60, blue: 0.76),   // pink
+        Color(red: 0.48, green: 0.88, blue: 0.94),   // aqua
     ]
 
     @Published private(set) var bands = OctaveBands.make(fraction: 6)

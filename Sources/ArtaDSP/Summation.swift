@@ -77,4 +77,54 @@ public enum Summation {
             return Float(ph * 180.0 / .pi)
         }
     }
+
+    /// Phase with fractional-octave complex smoothing, the way Smaart and Open
+    /// Sound Meter draw it: remove the arrival delay first (so the phase isn't
+    /// spinning across each band), average the real and imaginary parts over
+    /// the same 1/n-octave window the magnitude uses, then take the angle.
+    ///
+    /// Smoothing the complex values, never the degrees, is what makes this
+    /// safe: averaging degrees breaks at every ±180° wrap. `n` = 0 returns the
+    /// unsmoothed phase, identical to `phaseDegrees`.
+    public static func smoothedPhaseDegrees(
+        re: [Float], im: [Float], frequencies: [Double], removingDelay seconds: Double = 0,
+        sampleRate: Double, fftSize: Int, n: Int
+    ) -> [Float] {
+        guard n > 0 else {
+            return phaseDegrees(re: re, im: im, frequencies: frequencies, removingDelay: seconds)
+        }
+        let count = min(re.count, min(im.count, frequencies.count))
+        var rr = [Float](repeating: 0, count: count)
+        var ri = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            let w = 2.0 * .pi * frequencies[i] * seconds
+            let c = cos(w), s = sin(w)
+            let a = Double(re[i]), b = Double(im[i])
+            rr[i] = Float(a * c - b * s)
+            ri[i] = Float(a * s + b * c)
+        }
+        let sr = Smoothing.fractionalOctave(power: rr, sampleRate: sampleRate, fftSize: fftSize, n: n)
+        let si = Smoothing.fractionalOctave(power: ri, sampleRate: sampleRate, fftSize: fftSize, n: n)
+        return (0..<count).map { Float(Double(atan2(si[$0], sr[$0])) * 180.0 / .pi) }
+    }
+
+    /// Phase moved by a pure delay (and optionally flipped), applied to phase
+    /// that is already computed — smoothed or not: p − 360·f·τ (+180°), wrapped.
+    ///
+    /// For a pure delay this is exact, and it's what lets the plot rotate a
+    /// smoothed phase trace while the trial delay is dragged without
+    /// re-smoothing 32k bins per step (and without the smearing that smoothing
+    /// a rapidly spinning phase causes).
+    public static func shiftedPhaseDegrees(
+        _ phase: [Float], frequencies: [Double], seconds: Double, flip: Bool = false
+    ) -> [Float] {
+        let n = min(phase.count, frequencies.count)
+        let extra = flip ? 180.0 : 0
+        return (0..<n).map { i in
+            var p = Double(phase[i]) - 360.0 * frequencies[i] * seconds + extra
+            p = p.truncatingRemainder(dividingBy: 360)
+            if p > 180 { p -= 360 } else if p <= -180 { p += 360 }
+            return Float(p)
+        }
+    }
 }

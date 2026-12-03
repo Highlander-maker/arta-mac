@@ -112,3 +112,34 @@ swift test              # 23 DSP tests
 ```
 
 Raw `.frd` exports from this session are the source of every figure above.
+
+---
+
+# Loudness meter — 2 December 2026
+
+The Loudness tab's EBU R 128 meter (ITU-R BS.1770-4) and A/C-weighted Leq meter.
+
+**Unit tests (32, in `LoudnessTests` / `SoundLevelTests`).** K-weighting coefficients match the BS.1770 48 kHz table to 1e-10. Tech 3341/3342-style synthetic signals (stereo 1 kHz sines at set levels) read within ±0.1 LU for Momentary, Short-term and Integrated, including the absolute and relative gates, the 400 ms / 3 s windows, 44.1 and 96 kHz, dual mono and the 5-channel weights; LRA within ±1 LU on the four step cases and exact on an even spread; true peak within 0.2 dB on an fs/4 sine sampled 3 dB under its peak. A/C weighting within 0.1 dB of IEC 61672 from 10 Hz to 4 kHz. **Mutation-tested:** nine deliberate breaks (gate levels, window length, percentiles, the −0.691 constant, interpolator window, calibration steadiness check, Leq averaging) each fail at least one test.
+
+**Against an independent R 128 implementation (ffmpeg `ebur128`), same files:**
+
+| | smARTA | ffmpeg |
+|---|---|---|
+| Pink noise, 3 levels, 60 s — I / LRA / TP | −24.69 LUFS / 20.05 LU / −11.33 dBTP | −24.7 / 20.0 / −11.3 |
+| Speech (stream recording), 530 s — I / LRA / TP | −29.19 LUFS / 8.87 LU / −8.76 dBTP | −29.2 / 8.9 / −8.7 |
+
+**Live capture path:** a −23 dBFS stereo 1 kHz tone into BlackHole (device volume −12 dB) read −34.99 LUFS M/S/I and −35.00 dBFS on the mic side — consistent to 0.01 dB.
+
+**Limitations.** Not yet checked with the official EBU test WAVs (Tech 3341 cases 7–8 and the true-peak set need the files). The A/C filters read low near Nyquist at 48 kHz (−1.2 dB at 10 kHz, −2.7 dB at 12.5 kHz; inside class 1, negligible on live music). The dB(A) side is only as good as the mic and its calibration; an ECM8000 is not a class 1 measurement mic. Not used on a show yet.
+
+**Reproduce:** `swift test`; `ARTA_LOUD_FILE=x.wav .build/release/ArtaApp --loudness-selftest` vs `ffmpeg -i x.wav -af ebur128=peak=true -f null -`.
+
+# FR phase display + vector sum — 2 December 2026
+
+**Changed:** phase strip on the FR tab (own pane, Open Sound Meter-style), complex 1/n-octave phase smoothing, a common timing reference for all phase traces, gain and polarity flip on the trial curve, sum drawn red in both panes.
+
+**Bug fixed — phase reference.** Each curve's phase used to be drawn relative to its *own* IR peak. For two sources with different arrivals (sub behind tops), the phase traces then overlay at trial delay 0 while the true alignment is the arrival difference — the phase view disagreed with the sum. Now every trace (overlays, live, sum) is drawn relative to the arrival of the overlay being summed against, so "phases lie on top of each other" and "sum is flat" happen at the same delay. `AlignmentReferenceTests.testCommonReferencePhaseMatchIsWhereTheSumIsFlat` proves this on an LR4 90 Hz pair with 2.2 ms arrival difference: common reference → phase gap 0 ± 0.5° and sum 0 ± 0.1 dB at +2.2 ms; at 0 ms the gap is 71° and the sum < −1 dB; the old own-arrival display claimed a match at 0 ms.
+
+**Phase smoothing** (`Summation.smoothedPhaseDegrees`): arrival removed, real and imaginary parts averaged over the same 1/n-octave window as the magnitude, then the angle. Never averages degrees. Tests (`PhaseSmoothingTests`): n=0 identical to raw; removed delay → 0 ± 0.05°; residual 0.5 ms still reads right ± 1°; ±179° alternation stays at ±180 (degree-averaging would give 0); ±30° jitter → < 1° RMS 500 Hz–15 kHz; LR4 phase moved < 3° by 1/6-octave smoothing. Trial delay / flip rotate the smoothed phase analytically (`shiftedPhaseDegrees`, equal to the phase of the delayed spectrum within 0.01°), so a drag step costs ~1.3 ms of maths + ~2 ms of drawing.
+
+**Not yet checked:** on a real sub/top pair at a show; the HF phase of a sum whose sources are far apart in time is noisy after smoothing (the phase there spins faster than the smoothing window) — that is the data, not a fault.
