@@ -97,6 +97,8 @@ Answers a different question from a sweep: *how well damped is this driver?* **R
 
 Live input spectrum, no sweep — for programme material, noise floors, or a quick look at the room. **Average: Fast = 125 ms, Slow = 1 s** (same time constants as an SPL meter) — this is the setting that makes it look smooth rather than frantic. Peak hold with Reset alongside.
 
+**Waterfall** (right-hand strip): the last 6 s under the RTA, newest at the front. A peak that stays put down the rows is ringing (a room mode, a resonance, feedback building); one that comes and goes is just the programme. It follows the RTA's banding and dB zoom, freezes with Pause, and clears when you change the banding. Check the sidebar **Input** is your interface first: on the Mac's built-in mic the RTA and Loudness tabs read the wrong thing (or refuse to start).
+
 ---
 
 ## 07 — Loudness (R 128 on the desk, dB(A) on the mic)
@@ -155,7 +157,7 @@ For shows with a noise limit. Method from Digby & Hill, *Enhanced Sound Level Mo
 ---
 
 **Rig:** Scarlett 2i2 · out 1 → speaker · out 2 → in 2 loop · ECM8000 → in 1 · Air/Auto-Gain/Clip-Safe off, line, 48 V
-**Tabs:** Frequency Response · RTA · Impulse Response · Analysis · Tone Burst · Room Acoustics
+**Tabs:** Frequency Response · RTA · Loudness · Impulse Response · Analysis · Tone Burst · Room Acoustics
 **Rules of thumb:** trust the curve above 3 ÷ gate · 343 m/s · sanity-check delay against a tape measure
 
 See also `README.md` for build instructions and `VALIDATION.md` for the evidence the measurement chain is accurate.

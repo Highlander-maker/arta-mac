@@ -95,15 +95,19 @@ enum PlotBench {
             rta.capture()
             rta.injectForPreview(power: fakeRoomPower(fft: 16384, fs: fs, seed: 11, ring: 9),
                                  binHz: fs / 16384, enbw: 1.5)
-            time("1/\(banding) oct, live + 1 capture + peak hold") {
-                let r = ImageRenderer(content: RTAPanelBody(
-                    rta: rta, averaging: .constant(.fast), fftSize: .constant(16384), target: nil,
-                    showTraces: .constant(false), showSettings: .constant(false), showTarget: .constant(true),
-                    dbTop: .constant(-18), dbRange: .constant(72), onRestart: {}, onLoadTarget: {})
-                    .environment(\.rtaOffscreen, true)
-                    .frame(width: 1400, height: 720))
-                r.scale = renderScale
-                _ = r.cgImage
+            fillWaterfall(rta, fs: fs)
+            for waterfall in [false, true] {
+                time("1/\(banding) oct, live + 1 capture + peak hold\(waterfall ? " + waterfall" : "")") {
+                    let r = ImageRenderer(content: RTAPanelBody(
+                        rta: rta, averaging: .constant(.fast), fftSize: .constant(16384), target: nil,
+                        showTraces: .constant(false), showSettings: .constant(false), showTarget: .constant(true),
+                        dbTop: .constant(-18), dbRange: .constant(72), showWaterfall: .constant(waterfall),
+                        onRestart: {}, onLoadTarget: {})
+                        .environment(\.rtaOffscreen, true)
+                        .frame(width: 1400, height: 720))
+                    r.scale = renderScale
+                    _ = r.cgImage
+                }
             }
         }
 
@@ -154,6 +158,18 @@ extension PlotBench {
     /// monitor shows; default 2 (Retina).
     static var renderScale: CGFloat {
         CGFloat(Double(ProcessInfo.processInfo.environment["ARTA_RENDER_SCALE"] ?? "") ?? 2)
+    }
+
+    /// 48 waterfall rows: a 2.5 kHz ring that blooms then dies away, and a
+    /// low-mid that wanders, so the preview shows what the waterfall is for.
+    static func fillWaterfall(_ rta: RTA, fs: Double) {
+        for k in 0..<RTA.historyRows {
+            let t = Double(k) / Double(RTA.historyRows - 1)
+            let ring = 16 * exp(-pow((t - 0.35) / 0.18, 2))
+            rta.injectForPreview(power: fakeRoomPower(fft: 16384, fs: fs, seed: 3 + Double(k), ring: ring)
+                                    .map { $0 * Float(1 + 0.6 * sin(t * 9)) },
+                                 binHz: fs / 16384, enbw: 1.5)
+        }
     }
 
     /// A believable room spectrum: pink-ish slope, a low-mid bump, a 2.5 kHz
@@ -307,11 +323,13 @@ extension PlotBench {
         rta.capture()
         rta.injectForPreview(power: fakeRoomPower(fft: fft, fs: fs, seed: 3, ring: 4).map { $0 * 1.6 },
                              binHz: binHz, enbw: 1.5)
+        fillWaterfall(rta, fs: fs)
         rta.injectForPreview(power: fakeRoomPower(fft: fft, fs: fs, seed: 11, ring: 9), binHz: binHz, enbw: 1.5)
         let view = RTAPanelBody(
             rta: rta, averaging: .constant(.fast), fftSize: .constant(fft), target: nil,
             showTraces: .constant(true), showSettings: .constant(false), showTarget: .constant(true),
-            dbTop: .constant(-18), dbRange: .constant(72), onRestart: {}, onLoadTarget: {})
+            dbTop: .constant(-18), dbRange: .constant(72), showWaterfall: .constant(true),
+                onRestart: {}, onLoadTarget: {})
             .environment(\.rtaOffscreen, true)
             .environment(\.displayScale, renderScale)
             .frame(width: 1400, height: 720)
@@ -337,6 +355,7 @@ extension PlotBench {
         rta.peakHoldEnabled = true
         rta.injectForPreview(power: fakeRoomPower(fft: fft, fs: fs, seed: 7, ring: 14), binHz: binHz, enbw: 1.5)
         rta.capture()
+        fillWaterfall(rta, fs: fs)
         rta.injectForPreview(power: fakeRoomPower(fft: fft, fs: fs, seed: 11, ring: 9), binHz: binHz, enbw: 1.5)
         let view = VStack(spacing: 0) {
             HStack(spacing: 18) {
@@ -357,7 +376,8 @@ extension PlotBench {
             RTAPanelBody(
                 rta: rta, averaging: .constant(.fast), fftSize: .constant(fft), target: nil,
                 showTraces: .constant(true), showSettings: .constant(false), showTarget: .constant(true),
-                dbTop: .constant(-18), dbRange: .constant(72), onRestart: {}, onLoadTarget: {})
+                dbTop: .constant(-18), dbRange: .constant(72), showWaterfall: .constant(true),
+                onRestart: {}, onLoadTarget: {})
                 .padding(10)
             Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack {

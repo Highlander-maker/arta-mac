@@ -51,6 +51,7 @@ final class RTA: ObservableObject {
             guard banding != oldValue else { return }
             bands = OctaveBands.make(fraction: banding)
             peakHoldDB = []
+            clearHistory()
             traces = traces.map { rebanded($0) }
             recompute()
         }
@@ -67,6 +68,30 @@ final class RTA: ObservableObject {
     private var captureCount = 0
     /// dB the peak-hold line falls per published frame (20 Hz → 8 dB/s).
     private let peakDecayPerFrame: Float = 0.4
+
+    // MARK: Waterfall history
+
+    /// Rows the waterfall keeps: 48 rows, one every 125 ms, ≈ 6 s of history.
+    static let historyRows = 48
+    static let historyInterval: CFTimeInterval = 0.125
+    /// Recent spectra in the current banding, oldest first. Not @Published: it
+    /// only changes alongside `levelsDB`, which already redraws the panel.
+    private(set) var history: [[Float]] = []
+    /// Bumped on every change, so the waterfall view can skip redraws between rows.
+    private(set) var historyVersion = 0
+    private var lastHistoryTime: CFAbsoluteTime = 0
+
+    func clearHistory() {
+        history = []
+        historyVersion &+= 1
+    }
+
+    private func pushHistory() {
+        guard !levelsDB.isEmpty, levelsDB.count == bands.count else { return }
+        history.append(levelsDB)
+        if history.count > Self.historyRows { history.removeFirst(history.count - Self.historyRows) }
+        historyVersion &+= 1
+    }
 
     func start(inputDeviceID: AudioDeviceID?, channel: Int, fftSize: Int,
                averaging: RTASpectrum.Averaging) {
@@ -95,15 +120,20 @@ final class RTA: ObservableObject {
     /// Runs on the main queue (the engine dispatches there).
     /// Feed a spectrum without audio — offscreen design renders only.
     func injectForPreview(power: [Float], binHz: Double, enbw: Float) {
-        apply(power: power, binHz: binHz, enbw: enbw)
+        apply(power: power, binHz: binHz, enbw: enbw, forceHistory: true)
     }
 
-    private func apply(power: [Float], binHz: Double, enbw: Float) {
+    private func apply(power: [Float], binHz: Double, enbw: Float, forceHistory: Bool = false) {
         guard !paused else { return }
         lastPower = power
         if self.binHz != binHz { self.binHz = binHz }
         self.enbw = enbw
         recompute()
+        let now = CFAbsoluteTimeGetCurrent()
+        if forceHistory || now - lastHistoryTime >= Self.historyInterval {
+            lastHistoryTime = now
+            pushHistory()
+        }
     }
 
     private func recompute() {

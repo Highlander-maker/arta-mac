@@ -63,6 +63,7 @@ struct RTAPanel: View {
     @State private var showTarget = true
     @State private var dbTop: Double = 0
     @State private var dbRange: Double = 96
+    @AppStorage("rta.showWaterfall") private var showWaterfall = false
 
     private var target: FRCurve? { model.overlays.last(where: \.isTarget) }
 
@@ -70,6 +71,7 @@ struct RTAPanel: View {
         RTAPanelBody(rta: model.rta, averaging: $model.rtaAveraging, fftSize: $model.rtaFFTSize,
                      target: target, showTraces: $showTraces, showSettings: $showSettings,
                      showTarget: $showTarget, dbTop: $dbTop, dbRange: $dbRange,
+                     showWaterfall: $showWaterfall,
                      onRestart: { model.restartRTAIfRunning() },
                      onLoadTarget: { model.loadTargetCurve() })
             .padding(8)
@@ -92,6 +94,7 @@ struct RTAPanelBody: View {
     @Binding var showTarget: Bool
     @Binding var dbTop: Double
     @Binding var dbRange: Double
+    @Binding var showWaterfall: Bool
     let onRestart: () -> Void
     let onLoadTarget: () -> Void
 
@@ -104,8 +107,22 @@ struct RTAPanelBody: View {
                 RTATopBar(rta: rta, averaging: $averaging, fftSize: fftSize,
                           onAveragingChange: onRestart)
                 Rectangle().fill(RTAStyle.hairline).frame(height: 1)
-                RTAPlot(rta: rta, target: showTarget ? target : nil,
-                        dbTop: $dbTop, dbRange: $dbRange)
+                // One RTAPlot in the same place either way, so its hover and
+                // zoom state survive switching the waterfall on and off.
+                GeometryReader { geo in
+                    VStack(spacing: 0) {
+                        RTAPlot(rta: rta, target: showTarget ? target : nil,
+                                dbTop: $dbTop, dbRange: $dbRange)
+                            .frame(height: showWaterfall ? max(geo.size.height * 0.6, 160) : geo.size.height)
+                        if showWaterfall {
+                            Rectangle().fill(RTAStyle.hairline).frame(height: 1)
+                            RTAWaterfall(bands: rta.bands, history: rta.history,
+                                         version: rta.historyVersion,
+                                         dbTop: dbTop, dbRange: dbRange)
+                                .equatable()
+                        }
+                    }
+                }
             }
             if showTraces {
                 Rectangle().fill(RTAStyle.hairline).frame(width: 1)
@@ -114,7 +131,8 @@ struct RTAPanelBody: View {
                     .transition(.move(edge: .trailing))
             }
             Rectangle().fill(RTAStyle.hairline).frame(width: 1)
-            RTAIconRail(rta: rta, showTraces: $showTraces, showSettings: $showSettings) {
+            RTAIconRail(rta: rta, showTraces: $showTraces, showSettings: $showSettings,
+                        showWaterfall: $showWaterfall) {
                 RTASettings(fftSize: $fftSize, rta: rta,
                             hasTarget: target != nil, showTarget: $showTarget,
                             onFFTChange: onRestart, onLoadTarget: onLoadTarget)
@@ -124,6 +142,7 @@ struct RTAPanelBody: View {
         .environment(\.colorScheme, .dark)
         .smartaPanel(radius: 12, fill: RTAStyle.chrome)
         .animation(.easeOut(duration: 0.18), value: showTraces)
+        .animation(.easeOut(duration: 0.18), value: showWaterfall)
     }
 }
 
@@ -456,6 +475,133 @@ private struct RTAPlot: View {
 
 /// Axis mapping for the RTA: fixed 20 Hz–20 kHz log axis, adjustable dB window,
 /// and margins for the axis labels.
+// MARK: - Waterfall
+
+/// The last ~6 s of the spectrum as stacked lines (after the ENORD look):
+/// newest at the front in glowing teal, older rows stepping back and fading.
+/// Each row is filled with the well colour underneath, so it hides the rows
+/// behind it like a real 3D waterfall. The front row shares the RTA's
+/// frequency axis, so a peak lines up with the plot above.
+///
+/// Equatable on the history version: it redraws when a row arrives (8 a
+/// second), not on every RTA frame.
+struct RTAWaterfall: View, Equatable {
+    @Environment(\.displayScale) private var scale
+    let bands: OctaveBandSet
+    let history: [[Float]]
+    let version: Int
+    let dbTop: Double
+    let dbRange: Double
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.version == b.version && a.dbTop == b.dbTop && a.dbRange == b.dbRange && a.bands == b.bands
+    }
+
+    private static let freqLabels: [(Double, String)] = [
+        (31.5, "31.5"), (63, "63"), (125, "125"), (250, "250"), (500, "500"),
+        (1000, "1k"), (2000, "2k"), (4000, "4k"), (8000, "8k"), (16000, "16k"),
+    ]
+
+    var body: some View {
+        Canvas { ctx, size in draw(ctx, size) }
+            .background(RTAStyle.plotBG)
+    }
+
+    private func draw(_ ctx: GraphicsContext, _ size: CGSize) {
+        let c = Crisp(scale: scale)
+        let front = CGRect(x: RTAGeometry.left, y: 10,
+                           width: max(size.width - RTAGeometry.left - RTAGeometry.right, 1),
+                           height: max(size.height - 10 - 22, 1))
+        let rows = history
+        let depth = front.height * 0.50          // how far back the oldest row sits
+        let ampFront = front.height - depth      // height of a full-scale front row
+        let lo = dbTop - dbRange
+
+        func frac(_ f: Double) -> CGFloat {
+            CGFloat(log10(f / RTAGeometry.fLow) / log10(RTAGeometry.fHigh / RTAGeometry.fLow))
+        }
+        // t: 0 = front (now), 1 = back (oldest). Back rows narrow and shift right.
+        func x(_ f: Double, _ t: CGFloat) -> CGFloat {
+            front.minX + t * front.width * 0.08 + frac(f) * front.width * (1 - 0.14 * t)
+        }
+        func base(_ t: CGFloat) -> CGFloat { front.maxY - t * depth }
+        func lift(_ db: Float, _ t: CGFloat) -> CGFloat {
+            let v = CGFloat(min(max((Double(db) - lo) / dbRange, 0), 1))
+            return v * ampFront * (1 - 0.30 * t)
+        }
+
+        // Floor guides from each frequency at the front to the same one at the back.
+        for (f, label) in Self.freqLabels {
+            var p = Path()
+            p.move(to: CGPoint(x: x(f, 0), y: base(0)))
+            p.addLine(to: CGPoint(x: x(f, 1), y: base(1)))
+            ctx.stroke(p, with: .color(RTAStyle.grid), lineWidth: c.pixel)
+            c.text(ctx, Text(label).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim),
+                   at: CGPoint(x: x(f, 0), y: front.maxY + 11), anchor: .center)
+        }
+        c.text(ctx, Text("now").font(RTAStyle.tiny).foregroundColor(Theme.tealSoft),
+               at: CGPoint(x: front.minX - 6, y: base(0)), anchor: .trailing)
+
+        guard !rows.isEmpty else {
+            c.text(ctx, Text("Waterfall fills in as the RTA runs").font(RTAStyle.small)
+                        .foregroundColor(RTAStyle.dim),
+                   at: CGPoint(x: front.midX, y: front.midY), anchor: .center)
+            return
+        }
+
+        // Oldest first, so newer rows paint over (and hide) the ones behind.
+        let n = CGFloat(max(RTA.historyRows - 1, 1))
+        for (k, row) in rows.enumerated() {
+            guard row.count == bands.count else { continue }
+            let age = rows.count - 1 - k
+            let t = CGFloat(age) / n
+            let b = base(t)
+            var line = Path()
+            var first: CGPoint?
+            var last: CGPoint?
+            for i in 0..<bands.count where row[i] > -150 {
+                let f = bands.centers[i]
+                guard f >= RTAGeometry.fLow, f <= RTAGeometry.fHigh else { continue }
+                let p = CGPoint(x: x(f, t), y: b - lift(row[i], t))
+                if first == nil { line.move(to: p); first = p } else { line.addLine(to: p) }
+                last = p
+            }
+            guard let first, let last else { continue }
+            var area = line
+            area.addLine(to: CGPoint(x: last.x, y: b))
+            area.addLine(to: CGPoint(x: first.x, y: b))
+            area.closeSubpath()
+            ctx.fill(area, with: .color(RTAStyle.plotBG))
+            if age == 0 {
+                Glow.fill(ctx, area, color: Theme.teal, in: CGRect(x: front.minX, y: b - ampFront,
+                                                                    width: front.width, height: ampFront),
+                          top: 0.22, bottom: 0.02)
+                Glow.stroke(ctx, line, color: Theme.teal, width: 1.6)
+            } else {
+                // Fade with age, and blend from teal toward violet at the back.
+                let opacity = 0.85 - 0.72 * Double(t)
+                ctx.stroke(line, with: .color(Self.tealToViolet(Double(t)).opacity(opacity)),
+                           style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+            }
+        }
+
+        // Drawn last so the rows can't cover it.
+        let seconds = Double(RTA.historyRows) * RTA.historyInterval
+        c.text(ctx, Text(String(format: "LAST %.0f S", seconds)).font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(RTAStyle.dim),
+               at: CGPoint(x: front.minX, y: front.minY + 2), anchor: .leading)
+    }
+
+    /// Straight RGB blend between the theme's teal (t = 0) and violet (t = 1).
+    private static func tealToViolet(_ t: Double) -> Color {
+        let a = (r: 0x3F / 255.0, g: 0xE3 / 255.0, b: 0xC4 / 255.0)
+        let z = (r: 0xA2 / 255.0, g: 0x7D / 255.0, b: 0xFF / 255.0)
+        let u = min(max(t, 0), 1)
+        return Color(.sRGB, red: a.r + (z.r - a.r) * u, green: a.g + (z.g - a.g) * u,
+                     blue: a.b + (z.b - a.b) * u)
+    }
+}
+
 struct RTAGeometry: Equatable {
     var dbTop: Double
     var dbRange: Double
@@ -681,14 +827,15 @@ private struct RTAIconRail<Settings: View>: View {
     @ObservedObject var rta: RTA
     @Binding var showTraces: Bool
     @Binding var showSettings: Bool
+    @Binding var showWaterfall: Bool
     @ViewBuilder let settings: () -> Settings
 
     var body: some View {
         VStack(spacing: 4) {
             RailButton(icon: "gearshape", label: "Settings", active: showSettings) { showSettings.toggle() }
                 .popover(isPresented: $showSettings, arrowEdge: .leading) { settings() }
-            RailButton(icon: "waveform", label: "Spectro", active: false, enabled: false) {}
-                .help("Spectrograph — coming in the next slice")
+            RailButton(icon: "water.waves", label: "Waterfall", active: showWaterfall) { showWaterfall.toggle() }
+                .help("Show the last few seconds as a waterfall under the RTA: what rings on, what passes")
             RailButton(icon: "chart.bar.xaxis", label: "RTA", active: true) {}
             Divider().background(RTAStyle.hairline).padding(.vertical, 6).padding(.horizontal, 12)
             RailButton(icon: "camera", label: "Capture", active: false, enabled: rta.canCapture) {
