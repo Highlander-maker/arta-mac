@@ -45,6 +45,14 @@ enum PlotBench {
             renderLoudness(to: out)
             return
         }
+        if let dir = ProcessInfo.processInfo.environment["ARTA_PANELS_DIR"] {
+            renderPanels(to: dir)
+            return
+        }
+        if let out = ProcessInfo.processInfo.environment["ARTA_WINDOW_PNG"] {
+            renderWindow(to: out)
+            return
+        }
         if let out = ProcessInfo.processInfo.environment["ARTA_RTA_PNG"] {
             renderRTA(to: out)
             return
@@ -241,7 +249,7 @@ extension PlotBench {
             .environment(\.displayScale, renderScale)
             .frame(width: 1560, height: 780)
             .padding(8)
-            .background(Color(white: 0.93))
+            .background(Theme.void)
         let renderer = ImageRenderer(content: view)
         renderer.scale = renderScale
         if let cg = renderer.cgImage {
@@ -308,13 +316,120 @@ extension PlotBench {
             .environment(\.displayScale, renderScale)
             .frame(width: 1400, height: 720)
             .padding(8)
-            .background(Color(white: 0.93))
+            .background(Theme.void)
         let r = ImageRenderer(content: view)
         r.scale = renderScale
         if let cg = r.cgImage {
             try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?
                 .write(to: URL(fileURLWithPath: out))
         }
+    }
+}
+
+extension PlotBench {
+    /// `ARTA_WINDOW_PNG=/path smARTA --bench-plots`: the detail side of the main
+    /// window (top bar, RTA tab, status bar) for design review. The settings
+    /// sidebar is an AppKit Form, which ImageRenderer can't draw, so it's left out.
+    static func renderWindow(to out: String) {
+        let fs = 48_000.0, fft = 16384, binHz = fs / Double(fft)
+        let rta = RTA()
+        rta.banding = 48
+        rta.peakHoldEnabled = true
+        rta.injectForPreview(power: fakeRoomPower(fft: fft, fs: fs, seed: 7, ring: 14), binHz: binHz, enbw: 1.5)
+        rta.capture()
+        rta.injectForPreview(power: fakeRoomPower(fft: fft, fs: fs, seed: 11, ring: 9), binHz: binHz, enbw: 1.5)
+        let view = VStack(spacing: 0) {
+            HStack(spacing: 18) {
+                Wordmark()
+                SmartaTabBar(selection: .constant(.rta))
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    Text("DELAY").font(.system(size: 9, weight: .semibold)).foregroundColor(Theme.inkDim)
+                    Text("4.94 ms").font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundColor(Theme.ink)
+                }
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background(Capsule().fill(Theme.panelRaised))
+                .overlay(Capsule().strokeBorder(Theme.edge, lineWidth: 1))
+            }
+            .padding(.horizontal, 14).frame(height: 44).background(Theme.panel)
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+            RTAPanelBody(
+                rta: rta, averaging: .constant(.fast), fftSize: .constant(fft), target: nil,
+                showTraces: .constant(true), showSettings: .constant(false), showTarget: .constant(true),
+                dbTop: .constant(-18), dbRange: .constant(72), onRestart: {}, onLoadTarget: {})
+                .padding(10)
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+            HStack {
+                Text("RTA running · In 1 · 48 kHz").font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(Theme.inkDim)
+                Spacer()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6).background(Theme.panel)
+        }
+        .background(Theme.void)
+        .environment(\.rtaOffscreen, true)
+        .environment(\.displayScale, renderScale)
+        .environment(\.colorScheme, .dark)
+        .frame(width: 1500, height: 860)
+        let r = ImageRenderer(content: view)
+        r.scale = renderScale
+        if let cg = r.cgImage {
+            try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: out))
+        }
+    }
+}
+
+extension PlotBench {
+    /// `ARTA_PANELS_DIR=/dir smARTA --bench-plots`: the FR and IR tabs with a
+    /// synthetic sub-then-top pair, for design review (fr.png, ir.png).
+    static func renderPanels(to dir: String) {
+        let fs = 48_000.0
+        func ir(arrival: Int, lowHz: Double, highHz: Double, seed: Double) -> [Float] {
+            var h = [Float](repeating: 0, count: 24_000)
+            for n in 0..<(h.count - arrival) {
+                let t = Double(n)
+                var v = 0.9 * exp(-t / 28) * cos(2 * .pi * t * highHz / fs)
+                v += 0.6 * exp(-t / 260) * sin(2 * .pi * t * lowHz / fs + seed)
+                if n == 0 { v += 1 }
+                h[arrival + n] = Float(v)
+            }
+            for (d, a) in [(1100, 0.28), (2650, 0.16), (4300, 0.09)] where arrival + d < h.count {
+                h[arrival + d] += Float(a)
+            }
+            return h
+        }
+        let m = AppModel(preview: true)
+        m.smoothing = 6
+        m.showPhase = true
+        m.loadPreviewIR(ir(arrival: 300, lowHz: 55, highHz: 400, seed: 0.3),
+                        sampleRate: fs, gateStart: 280, gateLength: 9_600)
+        m.setCurrentAsOverlay()
+        m.freezeIR()
+        m.loadPreviewIR(ir(arrival: 395, lowHz: 120, highHz: 2_500, seed: 1.1),
+                        sampleRate: fs, gateStart: 375, gateLength: 9_600)
+        m.trial.delayMs = -1.95
+        m.showCombined = true
+
+        func write<V: View>(_ v: V, _ name: String, _ w: CGFloat, _ h: CGFloat) {
+            let view = v
+                .environmentObject(m)
+                .environmentObject(m.viewport)
+                .environment(\.rtaOffscreen, true)
+                .environment(\.displayScale, renderScale)
+                .environment(\.colorScheme, .dark)
+                .frame(width: w, height: h)
+                .background(Theme.void)
+            let r = ImageRenderer(content: view)
+            r.scale = renderScale
+            if let cg = r.cgImage {
+                try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+        }
+        write(FRPanel(), "fr.png", 1400, 820)
+        write(IRPanel(), "ir.png", 1400, 620)
     }
 }
 

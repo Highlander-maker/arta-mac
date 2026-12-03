@@ -3,32 +3,33 @@ import ArtaDSP
 
 // MARK: - Style
 //
-// Styled after the analyser people know from FOH (Smaart): a charcoal plot well
-// with a visible grid, a soft mint live trace with a crisp edge, pastel
-// see-through reference traces, quiet grey type, dark control chrome around it.
+// Laid out like the analyser people know from FOH (Smaart), dressed in the
+// smARTA theme (see Theme.swift): a blue-black well, a see-through teal live
+// spectrum under a glowing edge, pastel reference traces, quiet type.
 // Every line is drawn on whole device pixels (see `Crisp`) so it stays sharp on
 // a 1x external monitor as well as Retina.
 
 enum RTAStyle {
-    static let plotBG = Color(red: 0.042, green: 0.045, blue: 0.052)
-    static let chrome = Color(white: 0.075)
-    static let chromeRaised = Color(white: 0.12)
-    static let hairline = Color.white.opacity(0.10)
-    static let grid = Color.white.opacity(0.085)
-    static let gridStrong = Color.white.opacity(0.17)
-    static let plotFrame = Color.white.opacity(0.16)
-    static let text = Color(white: 0.86)
-    static let dim = Color(white: 0.52)
-    /// Live spectrum: soft mint fill, deeper mint edge.
-    static let mint = Color(red: 0.58, green: 0.91, blue: 0.73)
-    static let mintEdge = Color(red: 0.30, green: 0.72, blue: 0.50)
+    static let plotBG = Theme.well
+    static let chrome = Theme.panel
+    static let chromeRaised = Theme.panelRaised
+    static let hairline = Theme.hairline
+    static let grid = Theme.grid
+    static let gridStrong = Theme.gridStrong
+    static let plotFrame = Theme.edge
+    static let text = Theme.ink
+    static let dim = Theme.inkDim
+    /// Live spectrum: see-through teal fill under a glowing teal edge.
+    static let mint = Theme.teal
+    static let mintEdge = Theme.teal
     /// Meters and "good" states.
-    static let green = Color(red: 0.27, green: 0.80, blue: 0.47)
-    static let greenText = Color(red: 0.45, green: 0.90, blue: 0.62)
-    static let accent = Color(red: 1.00, green: 0.64, blue: 0.24)
-    static let target = Color(red: 0.96, green: 0.30, blue: 0.27)
-    static let peakHold = Color.white.opacity(0.70)
-    static let crosshair = Color.white.opacity(0.30)
+    static let green = Theme.teal
+    static let greenText = Theme.tealSoft
+    /// Warm middle zone: close to a limit.
+    static let accent = Theme.warn
+    static let target = Theme.hot
+    static let peakHold = Theme.reference.opacity(0.70)
+    static let crosshair = Theme.reference.opacity(0.28)
 
     static let tiny = Font.system(size: 10, weight: .medium).monospacedDigit()
     static let small = Font.system(size: 11, weight: .medium)
@@ -120,10 +121,8 @@ struct RTAPanelBody: View {
             }
             .frame(width: 64)
         }
-        .background(RTAStyle.chrome)
         .environment(\.colorScheme, .dark)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(RTAStyle.hairline, lineWidth: 1))
+        .smartaPanel(radius: 12, fill: RTAStyle.chrome)
         .animation(.easeOut(duration: 0.18), value: showTraces)
     }
 }
@@ -235,15 +234,6 @@ private struct RTATopBar: View {
     }
 }
 
-private struct Pill: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, 10)
-            .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 6).fill(RTAStyle.chromeRaised))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(RTAStyle.hairline, lineWidth: 1))
-    }
-}
 
 // MARK: - Level column
 
@@ -259,8 +249,8 @@ private struct RTALevelColumn: View {
                 .foregroundColor(RTAStyle.dim)
                 .padding(.top, 12)
             Text(levelText(rta.overallDB))
-                .font(.system(size: 36, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundColor(rta.overallDB > -3 ? .red : RTAStyle.greenText)
+                .font(Theme.display(38))
+                .foregroundColor(rta.overallDB > -3 ? Theme.hot : RTAStyle.greenText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             Text("dBFS · \(averagingName)")
@@ -303,7 +293,7 @@ private struct RTALevelColumn: View {
     }
 }
 
-/// Vertical bar meter, −60…0 dBFS: green, amber from −12, red from −3, with a
+/// Vertical bar meter, −60…0 dBFS: teal, amber from −12, red from −3, with a
 /// max tick. Glides at the display's frame rate while the RTA is live.
 private struct RTAMeter: View {
     @Environment(\.displayScale) private var scale
@@ -348,15 +338,19 @@ private struct RTAMeter: View {
         }
         // Track
         let track = c.rect(CGRect(x: barX, y: 0, width: barW, height: h))
-        context.fill(Path(track), with: .color(Color.white.opacity(0.06)))
+        context.fill(Path(track), with: .color(Theme.panelRaised))
         // Fill: three solid zones with hard, pixel-aligned joins.
         if level > floor {
             let zones: [(Float, Float, Color)] = [(floor, -12, RTAStyle.green), (-12, -3, RTAStyle.accent),
                                                   (-3, 0, RTAStyle.target)]
             for (lo, hi, color) in zones where level > lo {
                 let top = c.edge(y(Swift.min(level, hi))), bottom = c.edge(y(lo))
-                context.fill(Path(CGRect(x: track.minX, y: top, width: track.width, height: bottom - top)),
-                             with: .color(color))
+                let r = CGRect(x: track.minX, y: top, width: track.width, height: bottom - top)
+                // Soft glow either side of the lit bar.
+                context.fill(Path(r.insetBy(dx: -4, dy: 0)), with: .color(color.opacity(0.10)))
+                context.fill(Path(r), with: .linearGradient(
+                    Gradient(colors: [color, color.opacity(0.55)]),
+                    startPoint: CGPoint(x: r.midX, y: top), endPoint: CGPoint(x: r.midX, y: y(floor))))
             }
         }
         // Max tick
@@ -455,7 +449,7 @@ private struct RTAPlot: View {
         let ts = resolved.measure(in: CGSize(width: 400, height: 40))
         let bg = CGRect(x: right ? at.x - ts.width - 6 : at.x - 6, y: at.y - ts.height / 2 - 3,
                         width: ts.width + 12, height: ts.height + 6)
-        context.fill(Path(roundedRect: bg, cornerRadius: 4), with: .color(Color.black.opacity(0.75)))
+        context.fill(Path(roundedRect: bg, cornerRadius: 5), with: .color(Theme.void.opacity(0.88)))
         context.draw(resolved, at: at, anchor: right ? .trailing : .leading)
     }
 }
@@ -530,12 +524,12 @@ private struct RTAPlotLayer: View {
         let shownTraces = traces.filter { $0.levelsDB.count == bands.count }
         // Reference traces underneath, see-through, so the live trace reads on top.
         for t in shownTraces {
-            inner.fill(fillPath(t.levelsDB, plot, c), with: .color(t.color.opacity(0.78)))
+            Glow.fill(inner, fillPath(t.levelsDB, plot, c), color: t.color, in: plot, top: 0.20, bottom: 0.02)
         }
         if levels.count == bands.count {
-            inner.fill(fillPath(levels, plot, c), with: .linearGradient(
-                Gradient(colors: [RTAStyle.mint, RTAStyle.mint.opacity(0.80)]),
-                startPoint: CGPoint(x: 0, y: plot.minY), endPoint: CGPoint(x: 0, y: plot.maxY)))
+            // See-through teal, strongest near the top of the plot, so the grid
+            // and any reference trace still read through it.
+            Glow.fill(inner, fillPath(levels, plot, c), color: RTAStyle.mint, in: plot, top: 0.42, bottom: 0.05)
         }
         // Outlines on top: a reference stays visible even where it sits under the live fill.
         for t in shownTraces {
@@ -543,13 +537,8 @@ private struct RTAPlotLayer: View {
                          style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
         }
         if levels.count == bands.count {
-            // Soft drop shadow under the live line, so the trace reads as a raised edge.
-            let edge = edgePath(levels, plot, c)
-            inner.drawLayer { layer in
-                layer.addFilter(.shadow(color: .black.opacity(0.6), radius: 3.5, x: 0, y: 2.5))
-                layer.stroke(edge, with: .color(RTAStyle.mintEdge),
-                             style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
-            }
+            // The live edge glows (Slate-style): wide faint strokes under a sharp one.
+            Glow.stroke(inner, edgePath(levels, plot, c), color: RTAStyle.mintEdge, width: 1.75)
         }
         if peakHold.count == bands.count {
             inner.stroke(edgePath(peakHold, plot, c), with: .color(RTAStyle.peakHold),
@@ -719,32 +708,6 @@ private struct RTAIconRail<Settings: View>: View {
     }
 }
 
-private struct RailButton: View {
-    let icon: String
-    let label: String
-    let active: Bool
-    var enabled = true
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 16, weight: .regular))
-                Text(label).font(.system(size: 9, weight: .medium))
-            }
-            .foregroundColor(active ? RTAStyle.accent : (enabled ? RTAStyle.text : RTAStyle.dim.opacity(0.6)))
-            .frame(width: 54, height: 46)
-            .background(RoundedRectangle(cornerRadius: 7)
-                .fill(hovering && enabled ? Color.white.opacity(0.06) : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .onHover { hovering = $0 }
-    }
-}
-
 // MARK: - Settings popover
 
 private struct RTASettings: View {
@@ -847,7 +810,7 @@ private struct RTATracesPanel: View {
             .frame(height: 40)
             }
         }
-        .background(Color(white: 0.055))
+        .background(Theme.void)
     }
 
     private var rows: some View {

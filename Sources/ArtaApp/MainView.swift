@@ -18,54 +18,107 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             SettingsSidebar()
+                .scrollContentBackground(.hidden)
+                .background(Theme.panel)
                 .navigationSplitViewColumnWidth(min: 270, ideal: 290)
         } detail: {
             VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Picker("", selection: $tab) {
-                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 780)
-
-                    Spacer()
+                HStack(spacing: 18) {
+                    Wordmark()
+                    SmartaTabBar(selection: $tab)
+                    Spacer(minLength: 8)
                     MeasurementReadouts()
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .background(Theme.panel)
 
-                Divider()
+                Rectangle().fill(Theme.hairline).frame(height: 1)
 
-                switch tab {
-                case .frequencyResponse: FRPanel()
-                case .rta: RTAPanel()
-                case .loudness: LoudnessPanel()
-                case .impulse: IRPanel()
-                case .analysis: AnalysisPanel()
-                case .toneBurst: BurstPanel()
-                case .room: RoomPanel()
+                Group {
+                    switch tab {
+                    case .frequencyResponse: FRPanel()
+                    case .rta: RTAPanel()
+                    case .loudness: LoudnessPanel()
+                    case .impulse: IRPanel()
+                    case .analysis: AnalysisPanel()
+                    case .toneBurst: BurstPanel()
+                    case .room: RoomPanel()
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                Divider()
+                Rectangle().fill(Theme.hairline).frame(height: 1)
                 HStack(spacing: 8) {
                     if model.isMeasuring || model.isBursting { ProgressView().controlSize(.small) }
                     if model.generatorRunning {
                         Label("GEN", systemImage: "dot.radiowaves.left.and.right")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundColor(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule().fill(Color.red.opacity(0.85)))
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Capsule().fill(Theme.hot.opacity(0.85)))
+                            .shadow(color: Theme.hot.opacity(0.5), radius: 4)
                     }
                     Text(model.statusMessage)
                         .font(.system(size: 11, design: .monospaced))
                         .lineLimit(2)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.inkDim)
                     Spacer()
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
+                .background(Theme.panel)
+            }
+            .background(Theme.void)
+        }
+        .preferredColorScheme(.dark)
+        .tint(Theme.teal)
+    }
+}
+
+/// "smARTA" in the top bar: light type, the "sm" in teal.
+struct Wordmark: View {
+    var body: some View {
+        (Text("sm").foregroundColor(Theme.tealSoft) + Text("ARTA").foregroundColor(Theme.ink))
+            .font(.system(size: 15, weight: .light))
+            .tracking(0.6)
+            .shadow(color: Theme.teal.opacity(0.35), radius: 6)
+            .fixedSize()
+    }
+}
+
+/// Text tabs with a glowing teal underline on the one that's showing.
+struct SmartaTabBar: View {
+    @Binding var selection: MainView.Tab
+    @State private var hovered: MainView.Tab?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(MainView.Tab.allCases, id: \.self) { t in
+                let on = t == selection
+                Button { selection = t } label: {
+                    Text(t.rawValue)
+                        .font(.system(size: 12, weight: on ? .medium : .regular))
+                        .foregroundColor(on ? Theme.tealSoft : (hovered == t ? Theme.ink : Theme.inkDim))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .frame(height: 44)
+                        .overlay(alignment: .bottom) {
+                            Capsule()
+                                .fill(Theme.teal)
+                                .frame(height: 2)
+                                .padding(.horizontal, 8)
+                                .shadow(color: Theme.teal.opacity(0.9), radius: 4)
+                                .opacity(on ? 1 : 0)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 ? t : (hovered == t ? nil : hovered) }
             }
         }
+        .animation(.easeOut(duration: 0.15), value: selection)
     }
 }
 
@@ -93,22 +146,22 @@ struct MeasurementReadouts: View {
         HStack(spacing: 4) {
             Text(title.uppercased())
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundColor(.secondary)
+                .foregroundColor(Theme.inkDim)
             Text(value)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(warn ? .orange : .primary)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundColor(warn ? Theme.warn : Theme.ink)
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Theme.panelRaised))
+        .overlay(Capsule().strokeBorder(warn ? Theme.warn.opacity(0.45) : Theme.edge, lineWidth: 1))
     }
 }
 
 // MARK: - Input level meter
 
 /// Live gain-staging meter: RMS fill + decaying peak-hold, per input channel.
-/// Floor -60 dBFS, ceiling 0 dBFS. Zones: green below -18, amber -18...-3 (a
+/// Floor -60 dBFS, ceiling 0 dBFS. Zones: grey below -18, teal -18...-3 (a
 /// healthy measurement level lives here), red above -3 (clipping risk).
 struct InputMeterView: View {
     @ObservedObject var meter: InputMeter
@@ -121,7 +174,7 @@ struct InputMeterView: View {
             if let error = meter.error {
                 Text(error)
                     .font(.caption)
-                    .foregroundColor(.orange)
+                    .foregroundColor(Theme.warn)
             } else if meter.rmsDB.isEmpty {
                 Text(meter.running ? "Listening..." : "Meter stopped.")
                     .font(.caption)
@@ -145,10 +198,11 @@ struct InputMeterView: View {
             GeometryReader { geo in
                 let width = geo.size.width
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.08))
-                    RoundedRectangle(cornerRadius: 3)
+                    Capsule().fill(Theme.panelRaised)
+                    Capsule()
                         .fill(zoneColor(rms))
                         .frame(width: fraction(of: rms) * width)
+                        .shadow(color: zoneColor(rms).opacity(0.5), radius: 3)
                     // Peak-hold tick
                     Rectangle()
                         .fill(zoneColor(hold).opacity(0.9))
@@ -170,9 +224,9 @@ struct InputMeterView: View {
     }
 
     private func zoneColor(_ db: Float) -> Color {
-        if db > -3 { return .red }
-        if db > -18 { return .green }
-        return .secondary
+        if db > -3 { return Theme.hot }
+        if db > -18 { return Theme.teal }
+        return Theme.inkFaint
     }
 }
 
@@ -347,7 +401,7 @@ struct SettingsSidebar: View {
                           systemImage: model.generatorRunning ? "stop.fill" : "play.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .tint(model.generatorRunning ? .red : nil)
+                .tint(model.generatorRunning ? Theme.hot : nil)
                 .keyboardShortcut("g", modifiers: .command)
                 .disabled(model.isMeasuring)
             }
@@ -419,7 +473,7 @@ struct SettingsSidebar: View {
                           systemImage: model.clickRunning ? "stop.fill" : "play.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .tint(model.clickRunning ? .red : nil)
+                .tint(model.clickRunning ? Theme.hot : nil)
                 .disabled(model.isMeasuring)
             }
 
@@ -446,99 +500,119 @@ struct FRPanel: View {
     @EnvironmentObject var viewport: PlotViewport
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Picker("Smoothing", selection: $model.smoothing) {
-                    Text("None").tag(0)
-                    Text("1/1").tag(1)
-                    Text("1/3").tag(3)
-                    Text("1/6").tag(6)
-                    Text("1/12").tag(12)
-                    Text("1/24").tag(24)
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                topBar
+                if model.trialDelayAvailable {
+                    HairlineH()
+                    trialDelayRow
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
                 }
-                .frame(maxWidth: 220)
-                .onChange(of: model.smoothing) { _ in model.recomputeFrequencyResponse() }
-
-                Picker("Gate window", selection: $model.gateTailFraction) {
-                    Text("Uniform").tag(0.0)
-                    Text("Hann 12%").tag(0.12)
-                    Text("Hann 25%").tag(0.25)
-                    Text("Hann 50%").tag(0.5)
-                }
-                .frame(maxWidth: 200)
-                .onChange(of: model.gateTailFraction) { _ in model.recomputeFrequencyResponse() }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Picker("FFT", selection: $model.fftSize) {
-                        Text("4096").tag(4096)
-                        Text("8192").tag(8192)
-                        Text("16384").tag(16384)
-                        Text("32768").tag(32768)
-                        Text("65536").tag(65536)
-                        Text("131072").tag(131072)
-                    }
-                    .onChange(of: model.fftSize) { _ in model.recomputeFrequencyResponse() }
-
-                    if model.effectiveFFTSize != model.fftSize {
-                        Text("using \(model.effectiveFFTSize) (gate longer)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    } else if model.irSampleRate > 0 {
-                        Text(String(format: "%.2f Hz/bin", model.irSampleRate / Double(model.effectiveFFTSize)))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: 170)
-
-                Toggle("Phase", isOn: $model.showPhase)
-                    .toggleStyle(.checkbox)
-                Toggle("Unwrap", isOn: $model.phaseUnwrap)
-                    .toggleStyle(.checkbox)
-                    .disabled(!model.showPhase)
-                    .help("Draw phase as one continuous line instead of wrapping at ±180°. Unwraps across the visible span, so zooming into the crossover also tidies it up.")
-
-                // Only shown while zoomed — it doubles as the readout of what
-                // band you're looking at, and as the discoverable way back out
-                // for anyone who hasn't found Esc.
-                if model.frIsZoomed {
-                    Button {
-                        model.frResetZoom()
-                    } label: {
-                        Label(zoomLabel, systemImage: "arrow.left.and.right")
-                    }
-                    .help("Showing \(zoomLabel). Click (or press Esc) for full range. Right-drag the plot to zoom.")
-                }
-
-                Spacer()
-
-                Button("Set as overlay") { model.setCurrentAsOverlay() }
-                    .disabled(model.currentFR == nil)
-                Button("Load target...") { model.loadTargetCurve() }
-                Button("Clear overlays") { model.clearOverlays() }
-                    .disabled(model.overlays.isEmpty)
+                HairlineH()
+                FRPlotHost(
+                    trial: model.trial,
+                    overlays: model.overlays,
+                    showPhase: model.showPhase,
+                    unwrapPhase: model.phaseUnwrap,
+                    fLow: model.frLow,
+                    fHigh: model.frHigh,
+                    onZoomToRange: { model.frZoom(to: $0, $1) },
+                    onResetZoom: { model.frResetZoom() }
+                )
+                .environment(\.smartaFramed, false)
             }
-            .padding(8)
-
-            if model.trialDelayAvailable {
-                Divider()
-                trialDelayRow
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-            }
-
-            FRPlotHost(
-                trial: model.trial,
-                overlays: model.overlays,
-                showPhase: model.showPhase,
-                unwrapPhase: model.phaseUnwrap,
-                fLow: model.frLow,
-                fHigh: model.frHigh,
-                onZoomToRange: { model.frZoom(to: $0, $1) },
-                onResetZoom: { model.frResetZoom() }
-            )
-            .padding([.leading, .trailing, .bottom], 8)
+            HairlineV()
+            rail
         }
+        .environment(\.colorScheme, .dark)
+        .smartaPanel(radius: 12, fill: RTAStyle.chrome)
+        .padding(8)
+    }
+
+    /// Smoothing, gate, FFT and phase, as pills (same as the RTA's top bar).
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            PillMenu(title: "Smoothing", value: smoothingName, selection: $model.smoothing) {
+                Text("None").tag(0)
+                Text("1/1").tag(1)
+                Text("1/3").tag(3)
+                Text("1/6").tag(6)
+                Text("1/12").tag(12)
+                Text("1/24").tag(24)
+            }
+            .onChange(of: model.smoothing) { _ in model.recomputeFrequencyResponse() }
+
+            PillMenu(title: "Gate", value: gateName, selection: $model.gateTailFraction) {
+                Text("Uniform").tag(0.0)
+                Text("Hann 12%").tag(0.12)
+                Text("Hann 25%").tag(0.25)
+                Text("Hann 50%").tag(0.5)
+            }
+            .onChange(of: model.gateTailFraction) { _ in model.recomputeFrequencyResponse() }
+
+            PillMenu(title: "FFT", value: "\(model.fftSize)", selection: $model.fftSize) {
+                Text("4096").tag(4096)
+                Text("8192").tag(8192)
+                Text("16384").tag(16384)
+                Text("32768").tag(32768)
+                Text("65536").tag(65536)
+                Text("131072").tag(131072)
+            }
+            .onChange(of: model.fftSize) { _ in model.recomputeFrequencyResponse() }
+
+            PillToggle(title: "Phase", isOn: $model.showPhase)
+            PillToggle(title: "Unwrap", isOn: $model.phaseUnwrap, enabled: model.showPhase)
+                .help("Draw phase as one continuous line instead of wrapping at ±180°. Unwraps across the visible span, so zooming into the crossover also tidies it up.")
+
+            // Only shown while zoomed — it doubles as the readout of what
+            // band you're looking at, and as the discoverable way back out
+            // for anyone who hasn't found Esc.
+            if model.frIsZoomed {
+                PillButton(title: zoomLabel, icon: "arrow.left.and.right") { _ = model.frResetZoom() }
+                    .help("Showing \(zoomLabel). Click (or press Esc) for full range. Right-drag the plot to zoom.")
+            }
+
+            Spacer(minLength: 8)
+
+            Text(fftInfo)
+                .font(RTAStyle.tiny)
+                .foregroundColor(model.effectiveFFTSize != model.fftSize ? Theme.warn : RTAStyle.dim)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 38)
+    }
+
+    /// Store, target and clear: the main actions, down the right like the RTA's.
+    private var rail: some View {
+        IconRail {
+            RailButton(icon: "square.stack.3d.up", label: "Overlay", active: false,
+                       enabled: model.currentFR != nil) { model.setCurrentAsOverlay() }
+                .help("Keep the current curve as an overlay. The first one is white: your reference to line up against.")
+            RailButton(icon: "scope", label: "Target", active: false) { model.loadTargetCurve() }
+                .help("Load a target curve (drawn amber, dashed)")
+            Spacer()
+            RailButton(icon: "trash", label: "Clear", active: false,
+                       enabled: !model.overlays.isEmpty) { model.clearOverlays() }
+                .help("Remove all overlays")
+        }
+    }
+
+    private var smoothingName: String {
+        model.smoothing == 0 ? "None" : "1/\(model.smoothing)"
+    }
+
+    private var gateName: String {
+        model.gateTailFraction == 0 ? "Uniform" : String(format: "Hann %.0f%%", model.gateTailFraction * 100)
+    }
+
+    private var fftInfo: String {
+        if model.effectiveFFTSize != model.fftSize {
+            return "using \(model.effectiveFFTSize) (gate longer)"
+        }
+        guard model.irSampleRate > 0 else { return "" }
+        return String(format: "%.2f Hz/bin", model.irSampleRate / Double(model.effectiveFFTSize))
     }
 
     /// Trial delay: slide it and the live curve's phase rotates against the frozen
@@ -549,26 +623,25 @@ struct FRPanel: View {
         HStack(spacing: 10) {
             TrialDelayControls(trial: model.trial)
 
-            Divider().frame(height: 16)
+            HairlineV().frame(height: 16)
 
-            Toggle("Sum", isOn: $model.showCombined)
-                .toggleStyle(.checkbox)
-                .disabled(model.combinePartner == nil)
-                .help("Draw the vector sum of the overlay and the live curve after delay, gain and flip, in both phase and magnitude")
+            PillToggle(title: "Sum", icon: "plus.forwardslash.minus", isOn: $model.showCombined,
+                       enabled: model.combinePartner != nil)
+                .help("Draw the vector sum of the overlay and the live curve after delay, gain and flip, in both phase and magnitude (purple)")
 
             if model.showCombined, model.combinableOverlays.count > 1 {
-                Picker("with", selection: $model.combineWithID) {
+                PillMenu(title: "with", value: model.combinePartner?.name ?? "—",
+                         selection: $model.combineWithID) {
                     ForEach(model.combinableOverlays) { overlay in
                         Text(overlay.name).tag(overlay.id as UUID?)
                     }
                 }
-                .frame(maxWidth: 150)
             }
 
             if model.showCombined, let reason = model.combineBlockedReason {
                 Text(reason)
                     .font(.system(size: 10))
-                    .foregroundColor(.orange)
+                    .foregroundColor(Theme.warn)
                     .lineLimit(2)
             }
 
@@ -650,49 +723,56 @@ struct FRPlotHost: View {
 /// Slider, readout and nudges for the trial delay — its own view, observing
 /// only the trial-delay model, so dragging doesn't re-run the whole panel.
 struct TrialDelayControls: View {
+    @Environment(\.rtaOffscreen) private var offscreen
     @ObservedObject var trial: TrialDelayModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text("Trial delay")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            BarLabel("Trial delay")
 
-            Slider(value: $trial.delayMs, in: -50...50)
-                .frame(minWidth: 140)
+            Group {
+                if offscreen {
+                    // Drawn stand-in: ImageRenderer can't draw AppKit sliders.
+                    Capsule().fill(Theme.teal).frame(height: 3)
+                        .overlay(alignment: .center) { Circle().fill(Theme.ink).frame(width: 12, height: 12) }
+                } else {
+                    Slider(value: $trial.delayMs, in: -50...50).controlSize(.small)
+                }
+            }
+            .frame(minWidth: 140)
 
             Text(String(format: "%+.2f ms · %+.2f m", trial.delayMs,
                         Acoustics.distanceMeters(forDeltaMs: trial.delayMs))
                     .replacingOccurrences(of: "-", with: "−"))
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .font(RTAStyle.readout)
+                .foregroundColor(trial.delayMs == 0 ? RTAStyle.text : Theme.tealSoft)
                 .frame(width: 148, alignment: .leading)
 
-            Button("−") { nudge(-0.05) }
+            PillButton(title: "", icon: "minus") { nudge(-0.05) }
                 .help("Nudge 0.05 ms earlier")
-            Button("+") { nudge(0.05) }
+            PillButton(title: "", icon: "plus") { nudge(0.05) }
                 .help("Nudge 0.05 ms later")
-            Button("Zero") { trial.delayMs = 0 }
-                .disabled(trial.delayMs == 0)
+            PillButton(title: "Zero", enabled: trial.delayMs != 0) { trial.delayMs = 0 }
 
-            Divider().frame(height: 16)
+            HairlineV().frame(height: 16)
 
-            Text("Gain")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Button("−") { trial.gainDB = max(((trial.gainDB - 0.5) * 2).rounded() / 2, -24) }
-                .help("Live curve 0.5 dB down")
+            BarLabel("Gain")
+            PillButton(title: "", icon: "minus") {
+                trial.gainDB = max(((trial.gainDB - 0.5) * 2).rounded() / 2, -24)
+            }
+            .help("Live curve 0.5 dB down")
             Text(String(format: "%+.1f dB", trial.gainDB).replacingOccurrences(of: "-", with: "−"))
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .font(RTAStyle.readout)
+                .foregroundColor(trial.gainDB == 0 ? RTAStyle.text : Theme.tealSoft)
                 .frame(width: 54)
                 .onTapGesture(count: 2) { trial.gainDB = 0 }
                 .help("Double-click for 0 dB")
-            Button("+") { trial.gainDB = min(((trial.gainDB + 0.5) * 2).rounded() / 2, 24) }
-                .help("Live curve 0.5 dB up")
-            Toggle(isOn: $trial.inverted) {
-                Label("Flip", systemImage: "arrow.up.arrow.down")
+            PillButton(title: "", icon: "plus") {
+                trial.gainDB = min(((trial.gainDB + 0.5) * 2).rounded() / 2, 24)
             }
-            .toggleStyle(.button)
-            .help("Flip the live curve's polarity before summing")
+            .help("Live curve 0.5 dB up")
+            PillToggle(title: "Flip", icon: "arrow.up.arrow.down", isOn: $trial.inverted)
+                .help("Flip the live curve's polarity before summing")
         }
     }
 
@@ -712,104 +792,119 @@ struct IRPanel: View {
     private var zoomed: Bool { model.irViewLength > 0 && !empty }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Scroll: zoom · Shift-scroll: amplitude · Click: gate start · Shift-click: gate end")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Spacer()
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                topBar
+                HairlineH()
+                IRPlotView(
+                    samples: model.impulseResponse,
+                    sampleRate: model.irSampleRate,
+                    visibleStart: model.irVisibleRange.lowerBound,
+                    visibleLength: max(model.irVisibleRange.count, 1),
+                    ampZoom: model.irAmpZoom,
+                    signalPeak: model.irPeak,
+                    frozenSamples: model.frozenIR,
+                    frozenPeak: model.frozenIRPeak,
+                    frozenPeakIndex: model.frozenIRPeakIndex,
+                    currentPeakIndex: model.irPeakIndex,
+                    deltaMs: model.irDeltaMs,
+                    cursorSample: $model.cursorSample,
+                    markerSample: $model.markerSample,
+                    onGateChanged: { model.recomputeFrequencyResponse() },
+                    onZoom: { factor, pivot in model.irZoom(factor: factor, center: pivot) },
+                    onAmpZoom: { factor in model.irAmpZoomBy(factor) },
+                    onPan: { delta in model.irPanBy(delta) }
+                )
+                .environment(\.smartaFramed, false)
 
-                ControlGroup {
-                    Button {
-                        model.irZoom(factor: 0.5)
-                    } label: { Image(systemName: "plus.magnifyingglass") }
-                    .help("Zoom in (around the cursor)")
-                    .keyboardShortcut("=", modifiers: [])
-                    Button {
-                        model.irZoom(factor: 2.0)
-                    } label: { Image(systemName: "minus.magnifyingglass") }
-                    .help("Zoom out")
-                    .keyboardShortcut("-", modifiers: [])
-                }
-                .frame(width: 88)
-                .disabled(empty)
-
-                Button("Gate") { model.irZoomToGate() }
-                    .help("Zoom to fit the current gate")
-                    .disabled(empty || model.markerSample == nil)
-                Button("Fit") { model.irFit() }
-                    .help("Show the whole impulse response")
-                    .keyboardShortcut("0", modifiers: [])
-                    .disabled(empty || (!zoomed && model.irAmpZoom <= 1.01))
-                Button("Cursor to peak") {
-                    model.cursorSample = max(0, model.peakIndex(of: model.impulseResponse) - 20)
-                    model.recomputeFrequencyResponse()
-                }
-                .disabled(empty)
-
-                Divider().frame(height: 16)
-
-                if model.frozenIR.isEmpty {
-                    Button("Freeze") { model.freezeIR() }
-                        .help("Snapshot this IR as a delay reference, then move the mic and measure again")
-                        .disabled(empty)
-                } else {
-                    Button("Clear ref") { model.clearFrozenIR() }
-                        .help("Remove the frozen reference IR")
-                    if let d = model.irDeltaMs {
-                        Text(String(format: "Δ %.2f ms · %.2f m", d, Acoustics.distanceMeters(forDeltaMs: abs(d))))
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(.accentColor)
+                if zoomed {
+                    HairlineH()
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.left.and.right")
+                            .font(.system(size: 10))
+                            .foregroundColor(RTAStyle.dim)
+                        Slider(
+                            value: Binding(
+                                get: { Double(model.irVisibleRange.lowerBound) },
+                                set: { model.irViewStart = Int($0) }
+                            ),
+                            in: 0...Double(max(model.impulseResponse.count - model.irVisibleRange.count, 1))
+                        )
+                        .controlSize(.small)
+                        Text(String(format: "%.0f–%.0f ms",
+                                    Double(model.irVisibleRange.lowerBound) / model.irSampleRate * 1000,
+                                    Double(model.irVisibleRange.upperBound) / model.irSampleRate * 1000))
+                            .font(RTAStyle.tiny)
+                            .foregroundColor(RTAStyle.dim)
+                            .frame(width: 96, alignment: .trailing)
                     }
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
                 }
             }
-            .padding(8)
+            HairlineV()
+            rail
+        }
+        .environment(\.colorScheme, .dark)
+        .smartaPanel(radius: 12, fill: RTAStyle.chrome)
+        .padding(8)
+    }
 
-            IRPlotView(
-                samples: model.impulseResponse,
-                sampleRate: model.irSampleRate,
-                visibleStart: model.irVisibleRange.lowerBound,
-                visibleLength: max(model.irVisibleRange.count, 1),
-                ampZoom: model.irAmpZoom,
-                signalPeak: model.irPeak,
-                frozenSamples: model.frozenIR,
-                frozenPeak: model.frozenIRPeak,
-                frozenPeakIndex: model.frozenIRPeakIndex,
-                currentPeakIndex: model.irPeakIndex,
-                deltaMs: model.irDeltaMs,
-                cursorSample: $model.cursorSample,
-                markerSample: $model.markerSample,
-                onGateChanged: { model.recomputeFrequencyResponse() },
-                onZoom: { factor, pivot in model.irZoom(factor: factor, center: pivot) },
-                onAmpZoom: { factor in model.irAmpZoomBy(factor) },
-                onPan: { delta in model.irPanBy(delta) }
-            )
-            .padding([.leading, .trailing], 8)
-
-            if zoomed {
+    /// How to drive the plot on the left, the delay readout on the right.
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Text("Scroll: zoom · Shift-scroll: amplitude · Click: gate start · Shift-click: gate end")
+                .font(RTAStyle.tiny)
+                .foregroundColor(RTAStyle.dim)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if !model.frozenIR.isEmpty, let d = model.irDeltaMs {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.left.and.right")
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
-                    Slider(
-                        value: Binding(
-                            get: { Double(model.irVisibleRange.lowerBound) },
-                            set: { model.irViewStart = Int($0) }
-                        ),
-                        in: 0...Double(max(model.impulseResponse.count - model.irVisibleRange.count, 1))
-                    )
-                    Text(String(format: "%.0f–%.0f ms",
-                                Double(model.irVisibleRange.lowerBound) / model.irSampleRate * 1000,
-                                Double(model.irVisibleRange.upperBound) / model.irSampleRate * 1000))
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .frame(width: 96, alignment: .trailing)
+                    Text("Δ").foregroundColor(RTAStyle.dim)
+                    Text(String(format: "%.2f ms · %.2f m", d, Acoustics.distanceMeters(forDeltaMs: abs(d)))
+                            .replacingOccurrences(of: "-", with: "−"))
+                        .font(RTAStyle.readout)
+                        .foregroundColor(Theme.tealSoft)
                 }
-                .padding(.horizontal, 8)
-                .padding(.top, 4)
+                .font(RTAStyle.small)
+                .modifier(Pill(active: true))
+                .help("Arrival difference against the frozen reference (white)")
             }
         }
-        .padding(.bottom, 8)
+        .padding(.horizontal, 10)
+        .frame(height: 38)
+    }
+
+    /// Zoom, fit, gate and peak, then freeze / clear the reference.
+    private var rail: some View {
+        IconRail {
+            RailButton(icon: "plus.magnifyingglass", label: "Zoom in", active: false,
+                       enabled: !empty, shortcut: "=") { model.irZoom(factor: 0.5) }
+                .help("Zoom in (around the cursor)  =")
+            RailButton(icon: "minus.magnifyingglass", label: "Zoom out", active: false,
+                       enabled: !empty, shortcut: "-") { model.irZoom(factor: 2.0) }
+                .help("Zoom out  −")
+            RailButton(icon: "arrow.up.left.and.arrow.down.right", label: "Fit", active: false,
+                       enabled: !empty && (zoomed || model.irAmpZoom > 1.01), shortcut: "0") { model.irFit() }
+                .help("Show the whole impulse response  0")
+            RailButton(icon: "rectangle.dashed", label: "Gate", active: false,
+                       enabled: !empty && model.markerSample != nil) { model.irZoomToGate() }
+                .help("Zoom to fit the current gate")
+            RailButton(icon: "arrow.right.to.line", label: "Peak", active: false, enabled: !empty) {
+                model.cursorSample = max(0, model.peakIndex(of: model.impulseResponse) - 20)
+                model.recomputeFrequencyResponse()
+            }
+            .help("Move the cursor to just before the peak")
+            Rectangle().fill(RTAStyle.hairline).frame(height: 1).padding(.vertical, 6).padding(.horizontal, 12)
+            if model.frozenIR.isEmpty {
+                RailButton(icon: "snowflake", label: "Freeze", active: false, enabled: !empty) { model.freezeIR() }
+                    .help("Snapshot this IR as a delay reference, then move the mic and measure again")
+            } else {
+                RailButton(icon: "snowflake", label: "Clear ref", active: true) { model.clearFrozenIR() }
+                    .help("Remove the frozen reference IR")
+            }
+            Spacer()
+        }
     }
 }
 

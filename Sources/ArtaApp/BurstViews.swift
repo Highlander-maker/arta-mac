@@ -85,7 +85,7 @@ struct BurstPanel: View {
                 Label(model.burstLevelChecking ? "Stop tone" : "Check level",
                       systemImage: model.burstLevelChecking ? "stop.fill" : "gauge.with.dots.needle.bottom.50percent")
             }
-            .tint(model.burstLevelChecking ? .red : nil)
+            .tint(model.burstLevelChecking ? Theme.hot : nil)
             .disabled(model.isBursting || model.isMeasuring)
             .help("Fire a repeating burst at the measurement frequency and level so the meter previews the real transient peak (no low-frequency room-mode over-read)")
 
@@ -153,12 +153,12 @@ struct BurstPanel: View {
                 if model.burstTimingReferenceMismatch {
                     Text("Reference burst was zeroed on a different source — Δ would be out by the interface's round trip")
                         .font(.system(size: 10))
-                        .foregroundColor(.orange)
+                        .foregroundColor(Theme.warn)
                 } else if model.burstFrequencyMismatch, let ref = model.frozenBurst {
                     Text(String(format: "ref frozen at %.0f Hz, live at %.0f Hz — Δ not meaningful across frequencies",
                                 ref.frequency, r.frequency))
                         .font(.system(size: 10))
-                        .foregroundColor(.orange)
+                        .foregroundColor(Theme.warn)
                 } else {
                     Text("Amber = measured envelope · cyan dashed = ideal burst")
                         .font(.system(size: 10))
@@ -186,7 +186,7 @@ struct BurstPanel: View {
                 .foregroundColor(.secondary)
             Text(value)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(warn ? .orange : .primary)
+                .foregroundColor(warn ? Theme.warn : Theme.ink)
         }
     }
 }
@@ -218,7 +218,7 @@ struct BurstLevelStrip: View {
                     RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.08))
                     // Target band −12…−6 dBFS shaded so you can drive straight to it.
                     RoundedRectangle(cornerRadius: 0)
-                        .fill(Color.green.opacity(0.18))
+                        .fill(Theme.teal.opacity(0.18))
                         .frame(width: (fraction(of: -6) - fraction(of: -12)) * width)
                         .offset(x: fraction(of: -12) * width)
                     RoundedRectangle(cornerRadius: 3)
@@ -245,9 +245,9 @@ struct BurstLevelStrip: View {
     }
 
     private func color(for verdict: (text: String, ok: Bool, hot: Bool)) -> Color {
-        if verdict.hot { return .red }
-        if verdict.ok { return .green }
-        return .orange
+        if verdict.hot { return Theme.hot }
+        if verdict.ok { return Theme.teal }
+        return Theme.warn
     }
 }
 
@@ -346,7 +346,7 @@ struct BurstPlotView: View {
             path.move(to: CGPoint(x: x, y: size.height))
             path.addLine(to: CGPoint(x: x, y: y))
         }
-        context.stroke(path, with: .color(PlotStyle.trace.opacity(0.16)), lineWidth: 1)
+        context.stroke(path, with: .color(PlotStyle.trace.opacity(0.14)), lineWidth: 1)
     }
 
     private func drawResponseEnvelope(context: GraphicsContext, size: CGSize, result r: BurstResult) {
@@ -361,7 +361,16 @@ struct BurstPlotView: View {
             let point = CGPoint(x: xFor(i, count: count, size.width), y: yFor(frac, size.height))
             if started { path.addLine(to: point) } else { path.move(to: point); started = true }
         }
-        context.stroke(path, with: .color(PlotStyle.trace), style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
+        // Slate-style: see-through teal under the envelope, then a glowing edge.
+        if started, let last = path.currentPoint {
+            var area = path
+            area.addLine(to: CGPoint(x: last.x, y: size.height))
+            area.addLine(to: CGPoint(x: xFor(0, count: count, size.width), y: size.height))
+            area.closeSubpath()
+            Glow.fill(context, area, color: PlotStyle.trace, in: CGRect(origin: .zero, size: size),
+                      top: 0.26, bottom: 0.03)
+        }
+        Glow.stroke(context, path, color: PlotStyle.trace, width: 1.8)
     }
 
     /// The ideal burst envelope, placed at the arrival sample and normalized to its
@@ -381,8 +390,9 @@ struct BurstPlotView: View {
             let point = CGPoint(x: xFor(respIndex, count: count, size.width), y: yFor(frac, size.height))
             if started { path.addLine(to: point) } else { path.move(to: point); started = true }
         }
-        context.stroke(path, with: .color(PlotStyle.phase.opacity(0.85)),
-                       style: StrokeStyle(lineWidth: 1.2, dash: [5, 3]))
+        // The ideal shape is the reference you line up against: white, dashed, soft glow.
+        Glow.stroke(context, path, color: Theme.reference.opacity(0.85), width: 1.2,
+                    intensity: 0.6, dash: [5, 3])
     }
 
     /// Onset (t=0) and burst-end guide lines; energy to the right of "end" is ring-out.

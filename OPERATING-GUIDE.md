@@ -86,7 +86,7 @@ Answers a different question from a sweep: *how well damped is this driver?* **R
 
 1. **Set frequency and cycles** (2–20), envelope raised-cosine or Gaussian.
 2. **Check level.** Fires a repeating burst *train*, not a steady tone — a continuous tone over-reads at LF because room modes pump it up. Drive mic peak to **−12…−6 dBFS**.
-3. **Burst (⌘B).** Amber = measured envelope, cyan dashed = ideal.
+3. **Burst (⌘B).** Teal = measured envelope, white dashed = ideal.
 4. **Freeze / Δ works here too** — fire through main, freeze, fire through sub, read Δ. This is the reliable arrival number at crossover frequencies where the sweep's IR peak wanders.
 
 > ⚠️ **Ring-out that changes with drive level means you're measuring the noise floor, not the sub.** Get the mic peak up first, then trust the number. Watch the `zero` readout: "loop ref" is the accurate one, "schedule" means no loop was available. Δ is withheld entirely if the frozen reference and the live burst used different zeros.

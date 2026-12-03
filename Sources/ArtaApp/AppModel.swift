@@ -356,9 +356,22 @@ final class AppModel: ObservableObject {
     private let engine = MeasurementEngine()
     private let overlayPalette = PlotStyle.overlayPalette
 
-    init() {
+    /// `preview: true` is for offscreen design renders (`--bench-plots`): no
+    /// device scan and no input meter, so nothing touches the audio hardware.
+    init(preview: Bool = false) {
+        guard !preview else { return }
         refreshDevices()
         startMeter()
+    }
+
+    /// Design renders only: load a synthetic IR the way a measurement would.
+    func loadPreviewIR(_ ir: [Float], sampleRate: Double, gateStart: Int, gateLength: Int) {
+        irSampleRate = sampleRate
+        impulseResponse = ir
+        updateIRPeak()
+        cursorSample = gateStart
+        markerSample = gateStart + gateLength
+        recomputeFrequencyResponse()
     }
 
     // MARK: Actions

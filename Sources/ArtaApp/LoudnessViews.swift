@@ -62,10 +62,8 @@ struct LoudnessPanelBody: View {
             LoudnessHistory(monitor: monitor)
                 .frame(minHeight: 160, maxHeight: .infinity)
         }
-        .background(RTAStyle.chrome)
         .environment(\.colorScheme, .dark)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(RTAStyle.hairline, lineWidth: 1))
+        .smartaPanel(radius: 12, fill: RTAStyle.chrome)
     }
 
     private var hairlineH: some View { Rectangle().fill(RTAStyle.hairline).frame(height: 1) }
@@ -191,7 +189,7 @@ struct LoudnessBars: View {
                    at: CGPoint(x: x + barW / 2, y: topPad - 14))
             guard v > -70 else { return }
             let rel = v - target
-            // Three solid colour zones, clipped to the current level, edges on whole pixels.
+            // Three colour zones, clipped to the current level, edges on whole pixels.
             let zones: [(Double, Double, Color)] = [
                 (bottom, 0, RTAStyle.green),
                 (0, 3, RTAStyle.accent),
@@ -199,9 +197,13 @@ struct LoudnessBars: View {
             ]
             for (lo, hi, color) in zones where rel > lo {
                 let yt = c.edge(y(min(rel, hi))), yb = c.edge(y(lo))
-                ctx.fill(Path(CGRect(x: c.edge(x), y: yt, width: c.edge(x + barW) - c.edge(x),
-                                     height: max(0, yb - yt))),
-                         with: .color(color))
+                let r = CGRect(x: c.edge(x), y: yt, width: c.edge(x + barW) - c.edge(x),
+                               height: max(0, yb - yt))
+                // Same lit-bar look as the RTA meter: bright at the top, soft glow.
+                ctx.fill(Path(r.insetBy(dx: -4, dy: 0)), with: .color(color.opacity(0.08)))
+                ctx.fill(Path(r), with: .linearGradient(
+                    Gradient(colors: [color, color.opacity(0.55)]),
+                    startPoint: CGPoint(x: r.midX, y: yt), endPoint: CGPoint(x: r.midX, y: y(bottom))))
             }
         }
         bar(x0, momentary, "M")
@@ -310,8 +312,8 @@ struct ProgramReadouts: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(LoudFmt.lufs(value))
-                    .font(.system(size: emphasised ? 42 : 36, weight: .medium).monospacedDigit())
-                    .foregroundColor(RTAStyle.text)
+                    .font(Theme.display(emphasised ? 44 : 38))
+                    .foregroundColor(emphasised ? Theme.tealSoft : RTAStyle.text)
                 Text("LUFS").font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
             }
             Text(rel.map { LoudFmt.signed($0) + " LU" } ?? " ")
@@ -319,8 +321,10 @@ struct ProgramReadouts: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6)
-            .fill(emphasised ? RTAStyle.chromeRaised : RTAStyle.plotBG))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(emphasised ? Theme.teal.opacity(0.07) : RTAStyle.plotBG))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(emphasised ? Theme.teal.opacity(0.35) : Theme.edge, lineWidth: 1))
     }
 
     private func stat(_ label: String, _ value: String, color: Color = RTAStyle.text) -> some View {
@@ -375,7 +379,7 @@ struct MicReadouts: View {
                     Text("LAeq,15min (rolling)").font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(level(r?.laeqLong, off))
-                            .font(.system(size: 42, weight: .medium).monospacedDigit())
+                            .font(Theme.display(44))
                             .foregroundColor(limitColor(r?.laeqLong, off))
                         Text(off == nil ? "dBFS A" : "dB(A)").font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
                     }
@@ -463,7 +467,7 @@ struct LoudnessHistory: View {
         let shift = monitor.paReferenceDB - target   // dB(A) = LUFS + shift
         let off = monitor.micOffsetDB
         let limit = monitor.limitDB
-        let cyan = Color(red: 0.45, green: 0.82, blue: 0.97)
+        let cyan = Theme.violet   // mic dB(A): the second axis
         Canvas { ctx, size in
             let c = Crisp(scale: scale)
             let left: CGFloat = 48, right: CGFloat = 52, topPad: CGFloat = 18, botPad: CGFloat = 18
@@ -483,7 +487,7 @@ struct LoudnessHistory: View {
                 c.hLine(ctx, y: yy, from: well.minX, to: well.maxX,
                         color: v == target ? RTAStyle.gridStrong : RTAStyle.grid)
                 c.text(ctx, Text(LoudFmt.minus(String(format: "%.0f", v))).font(RTAStyle.tiny)
-                            .foregroundColor(RTAStyle.accent),
+                            .foregroundColor(Theme.tealSoft),
                        at: CGPoint(x: well.minX - 6, y: yy), anchor: .trailing)
                 if off != nil {
                     c.text(ctx, Text(String(format: "%.0f", v + shift)).font(RTAStyle.tiny).foregroundColor(cyan),
@@ -497,7 +501,7 @@ struct LoudnessHistory: View {
                 c.vLine(ctx, x: xx, from: well.minY, to: well.maxY,
                         color: m % 5 == 0 ? RTAStyle.grid : RTAStyle.grid.opacity(0.45))
             }
-            c.text(ctx, Text("LUFS (S)").font(RTAStyle.tiny).foregroundColor(RTAStyle.accent),
+            c.text(ctx, Text("LUFS (S)").font(RTAStyle.tiny).foregroundColor(Theme.tealSoft),
                    at: CGPoint(x: well.minX, y: 8), anchor: .leading)
             c.text(ctx, Text(off == nil ? "calibrate the mic to overlay dB(A)"
                                         : LoudFmt.minus(String(format: "dB(A), LAeq 1 s · %.0f LUFS = %.0f dB(A)",
@@ -538,12 +542,12 @@ struct LoudnessHistory: View {
                 }
                 var inner = ctx
                 inner.clip(to: Path(well))
-                inner.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                Glow.stroke(inner, p, color: color, width: 1.5)
             }
             if let off {
                 trace({ $0.laeq1s.map { $0 + off - shift } }, cyan)
             }
-            trace({ $0.shortTerm }, RTAStyle.accent)
+            trace({ $0.shortTerm }, Theme.teal)
             c.frame(ctx, well, color: RTAStyle.plotFrame)
         }
     }
@@ -584,7 +588,7 @@ struct LoudnessSettings: View {
                     if monitor.micChannel == monitor.programFirstChannel
                         || (monitor.programStereo && monitor.micChannel == monitor.programFirstChannel + 1) {
                         Text("The mic is on the same input as the console feed.")
-                            .font(.caption).foregroundColor(.orange)
+                            .font(.caption).foregroundColor(Theme.warn)
                     }
                 }
                 Stepper(String(format: "Limit: %.0f dB LAeq,15min", monitor.limitDB),

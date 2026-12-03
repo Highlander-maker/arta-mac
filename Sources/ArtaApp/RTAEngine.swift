@@ -32,7 +32,7 @@ final class RTA: ObservableObject {
         Color(red: 0.80, green: 0.62, blue: 1.00),   // lavender
         Color(red: 0.98, green: 0.88, blue: 0.48),   // butter
         Color(red: 0.98, green: 0.60, blue: 0.76),   // pink
-        Color(red: 0.48, green: 0.88, blue: 0.94),   // aqua
+        Color(red: 0.92, green: 0.96, blue: 1.00),   // ice (aqua clashed with the teal live trace)
     ]
 
     @Published private(set) var bands = OctaveBands.make(fraction: 6)

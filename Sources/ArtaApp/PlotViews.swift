@@ -8,34 +8,34 @@ import ArtaDSP
 // same contrast and colour identity everywhere. Window chrome stays native.
 
 enum PlotStyle {
-    static let background = Color(red: 0.075, green: 0.085, blue: 0.10)
-    static let border = Color.white.opacity(0.10)
-    static let gridMinor = Color.white.opacity(0.07)
-    static let gridMajor = Color.white.opacity(0.16)
-    static let label = Color(white: 0.62)
-    static let trace = Color(red: 1.00, green: 0.69, blue: 0.18)   // amber
-    static let phase = Color(red: 0.30, green: 0.78, blue: 0.95)   // cyan
-    /// Target: orange, drawn dashed (Open Sound Meter's convention).
-    static let target = Color(red: 1.00, green: 0.56, blue: 0.22)
-    /// Vector sum: red, like Open Sound Meter's, so the answer reads over both sources.
-    static let combined = Color(red: 1.00, green: 0.27, blue: 0.32)
-    static let cursor = Color(white: 0.9).opacity(0.65)
-    static let gateFill = Color(red: 1.00, green: 0.72, blue: 0.20).opacity(0.07)
-    /// Crisp, well-separated overlay colours (mint, sky, violet, pink, yellow, cyan).
+    static let background = Theme.well
+    static let border = Theme.edge
+    static let gridMinor = Theme.grid
+    static let gridMajor = Theme.gridStrong
+    static let label = Theme.inkDim
+    /// The current measurement: teal, glowing.
+    static let trace = Theme.teal
+    /// Phase of a single curve, and model envelopes: violet.
+    static let phase = Theme.violet
+    /// Target: amber, drawn dashed (Open Sound Meter's convention).
+    static let target = Theme.warn
+    /// Vector sum: violet, so the answer reads apart from both sources.
+    static let combined = Theme.violet
+    static let cursor = Theme.reference.opacity(0.65)
+    static let gateFill = Theme.teal.opacity(0.06)
+    /// Stored overlays. The first is white: the reference you line up against.
     static let overlayPalette: [Color] = [
-        Color(red: 0.40, green: 0.90, blue: 0.62),
-        Color(red: 0.38, green: 0.66, blue: 1.00),
-        Color(red: 0.76, green: 0.52, blue: 1.00),
-        Color(red: 1.00, green: 0.45, blue: 0.70),
-        Color(red: 0.98, green: 0.88, blue: 0.30),
-        Color(red: 0.20, green: 0.84, blue: 0.94),
+        Theme.reference,
+        Color(hex: 0x6FB4FF),   // sky
+        Color(hex: 0xFF7FB8),   // pink
+        Color(hex: 0xFFC65C),   // amber
+        Color(hex: 0xB9F070),   // lime
+        Color(hex: 0xFF8E6E),   // coral
     ]
 
     static func panel<V: View>(_ content: V) -> some View {
         content
-            .background(background)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(border, lineWidth: 1))
+            .smartaPanel(radius: 8)
     }
 
     static let labelFont = Font.system(size: 9, weight: .medium, design: .monospaced)
@@ -257,9 +257,7 @@ struct FRPlotView: View {
             }
             .allowsHitTesting(false)
         }
-        .background(RTAStyle.chrome)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(RTAStyle.hairline, lineWidth: 1))
+        .smartaPanel(radius: 12, fill: RTAStyle.chrome)
         .onContinuousHover { hoverPhase in
             switch hoverPhase {
             case .active(let location): hoverLocation = location
@@ -312,7 +310,7 @@ struct FRPlotView: View {
         }
         let box = c.rect(CGRect(x: layout.mag.minX + 8, y: layout.mag.minY + 8,
                                 width: widest + 44, height: CGFloat(entries.count) * rowH + 8))
-        context.fill(Path(roundedRect: box, cornerRadius: 5), with: .color(Color.black.opacity(0.55)))
+        context.fill(Path(roundedRect: box, cornerRadius: 6), with: .color(Theme.void.opacity(0.80)))
         for (i, entry) in entries.enumerated() {
             let y = box.minY + 4 + rowH * (CGFloat(i) + 0.5)
             var line = Path()
@@ -388,7 +386,7 @@ struct FRPlotView: View {
         let right = location.x > mag.maxX - ts.width - 30
         let bx = right ? location.x - ts.width - 18 : location.x + 8
         let bg = c.rect(CGRect(x: bx, y: top + 6, width: ts.width + 12, height: ts.height + 6))
-        context.fill(Path(roundedRect: bg, cornerRadius: 4), with: .color(Color.black.opacity(0.78)))
+        context.fill(Path(roundedRect: bg, cornerRadius: 5), with: .color(Theme.void.opacity(0.88)))
         let base = label.firstBaseline(in: ts)
         context.draw(label, at: CGPoint(x: bg.minX + 6, y: c.edge(bg.minY + 3 + base) - base), anchor: .topLeading)
     }
@@ -596,7 +594,7 @@ struct FRPlotLayer: View, Equatable {
     /// Magnitude trace, decimated per pixel column to its first / min / max / last
     /// value. Peaks and notches survive exactly (the min/max envelope is kept), but
     /// a 32k-bin curve becomes at most ~4 points per pixel instead of hundreds.
-    /// Drawn with a soft drop shadow so each line stands off the grid.
+    /// Drawn with a soft glow so each line stands off the grid.
     private func drawCurve(_ curve: FRCurve, _ context: GraphicsContext, _ r: CGRect) {
         var path = Path()
         var started = false
@@ -643,10 +641,9 @@ struct FRPlotLayer: View, Equatable {
         if curve.isTarget {
             context.stroke(path, with: .color(curve.color), style: style)
         } else {
-            context.drawLayer { layer in
-                layer.addFilter(.shadow(color: .black.opacity(0.6), radius: 3, x: 0, y: 2))
-                layer.stroke(path, with: .color(curve.color), style: style)
-            }
+            // Glowing line (Slate-style). Replaces the old blurred drop shadow:
+            // same look of a line standing off the grid, no blur filter.
+            Glow.stroke(context, path, color: curve.color, width: style.lineWidth)
         }
     }
 }
@@ -755,10 +752,10 @@ struct IRPlotView: View {
         // Frozen reference trace (behind), then the current trace on top.
         if !frozenSamples.isEmpty {
             drawTrace(context: context, size: size, samples: frozenSamples,
-                      peak: frozenPeak, color: PlotStyle.phase.opacity(0.55), lineWidth: 1)
+                      peak: frozenPeak, color: Theme.reference.opacity(0.45), lineWidth: 1)
         }
         drawTrace(context: context, size: size, samples: samples,
-                  peak: signalPeak, color: PlotStyle.trace, lineWidth: 1)
+                  peak: signalPeak, color: PlotStyle.trace, lineWidth: 1, glow: true)
 
         if ampZoom > 1.01 {
             context.draw(
@@ -784,7 +781,7 @@ struct IRPlotView: View {
 
     /// Draws one min/max waveform trace across the visible window.
     private func drawTrace(context: GraphicsContext, size: CGSize,
-                           samples: [Float], peak: Float, color: Color, lineWidth: CGFloat) {
+                           samples: [Float], peak: Float, color: Color, lineWidth: CGFloat, glow: Bool = false) {
         guard !samples.isEmpty else { return }
         let mid = size.height / 2
         let pk = max(peak, 1e-9)
@@ -813,7 +810,11 @@ struct IRPlotView: View {
             path.move(to: CGPoint(x: x, y: yHi))
             path.addLine(to: CGPoint(x: x, y: max(yLo, yHi + 0.5)))
         }
-        context.stroke(path, with: .color(color), lineWidth: lineWidth)
+        if glow {
+            Glow.stroke(context, path, color: color, width: lineWidth, intensity: 0.5)
+        } else {
+            context.stroke(path, with: .color(color), lineWidth: lineWidth)
+        }
     }
 
     /// Marks the frozen reference arrival and calls out the delay difference.
@@ -824,10 +825,10 @@ struct IRPlotView: View {
             var line = Path()
             line.move(to: CGPoint(x: refX, y: 0))
             line.addLine(to: CGPoint(x: refX, y: size.height))
-            context.stroke(line, with: .color(PlotStyle.phase),
+            context.stroke(line, with: .color(Theme.reference.opacity(0.8)),
                            style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             context.draw(
-                Text("ref").font(PlotStyle.labelFont).foregroundColor(PlotStyle.phase),
+                Text("ref").font(PlotStyle.labelFont).foregroundColor(Theme.reference.opacity(0.9)),
                 at: CGPoint(x: refX + 3, y: 22), anchor: .leading)
         }
         let curX = xFor(currentPeakIndex, size.width)
