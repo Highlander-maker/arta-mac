@@ -220,6 +220,10 @@ final class LoudnessMonitor: ObservableObject {
     /// The console feed has carried nothing for a few seconds: wrong channel or muted send.
     @Published private(set) var feedSilent = false
     private var silence = SilenceDetector()
+    /// Peak-hold markers for the Momentary and true-peak bars. Not @Published:
+    /// the bars read them each frame.
+    private(set) var momentaryHold = PeakHold()
+    private(set) var truePeakHold: [PeakHold] = []
     @Published var calibrationMessage: String?
 
     // Settings, persisted.
@@ -282,6 +286,7 @@ final class LoudnessMonitor: ObservableObject {
                 self?.apply(snap)
             }
             if rebuilt {
+                clearHolds()
                 snapshot = nil
                 history = []
                 hasGap = false
@@ -320,6 +325,7 @@ final class LoudnessMonitor: ObservableObject {
 
     func resetIntegration() {
         engine.resetIntegration()
+        clearHolds()
         history = []
         hasGap = false
         programClipUntil = .distantPast
@@ -356,6 +362,7 @@ final class LoudnessMonitor: ObservableObject {
     // MARK: Updates
 
     private func apply(_ snap: LoudnessSnapshot) {
+        hold(snap)
         snapshot = snap
         let now = Date()
         if snap.programPeakDBFS >= -0.1 { programClipUntil = now.addingTimeInterval(3) }
@@ -373,8 +380,26 @@ final class LoudnessMonitor: ObservableObject {
         }
     }
 
+    private func hold(_ snap: LoudnessSnapshot) {
+        let t = InputHeartbeat.now
+        if let m = snap.momentary { momentaryHold.push(m, at: t) }
+        if truePeakHold.count != snap.truePeakRecent.count {
+            truePeakHold = Array(repeating: PeakHold(), count: snap.truePeakRecent.count)
+        }
+        for i in truePeakHold.indices { truePeakHold[i].push(snap.truePeakRecent[i], at: t) }
+    }
+
+    private func clearHolds() {
+        momentaryHold.reset()
+        truePeakHold = []
+    }
+
     /// Preview / offscreen render only.
     func injectForPreview(_ snap: LoudnessSnapshot, history: [HistoryPoint], offset: Double?) {
+        var louder = snap
+        louder.momentary = snap.momentary.map { $0 + 2.5 }
+        louder.truePeakRecent = snap.truePeakRecent.map { $0 + 3 }
+        hold(louder)    // so the render shows the markers above the bars
         snapshot = snap
         self.history = history
         micOffsetDB = offset

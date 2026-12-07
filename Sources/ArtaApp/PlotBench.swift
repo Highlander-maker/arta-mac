@@ -286,7 +286,9 @@ extension PlotBench {
             let creep = t / 900 * 2.5                       // level creep through the set
             let s = -24.5 + creep + 1.6 * sin(t / 23) + 0.8 * sin(t / 7.3)
             let a = s + (100 - (-23)) - offset + 0.6 * sin(t / 5.1)
-            history.append(.init(time: now.addingTimeInterval(t - 900), shortTerm: s, laeq1s: a))
+            // ARTA_LOUD_QUIET: a quiet room, to check the off-scale note.
+            let quiet = ProcessInfo.processInfo.environment["ARTA_LOUD_QUIET"] == nil ? 0.0 : 45.0
+            history.append(.init(time: now.addingTimeInterval(t - 900), shortTerm: s, laeq1s: a - quiet))
         }
         let mic = SoundLevelMeter.Reading(
             laeq1s: -24.1, lceq1s: -12.6, laeqShort: -24.6, shortCoveredSeconds: 60,
@@ -304,7 +306,8 @@ extension PlotBench {
             .environment(\.displayScale, renderScale)
             .padding(8)
             .background(Color(white: 0.1))
-            .frame(width: 1400, height: 720)
+            .frame(width: Double(ProcessInfo.processInfo.environment["ARTA_LOUD_WIDTH"] ?? "") ?? 1400,
+                   height: Double(ProcessInfo.processInfo.environment["ARTA_LOUD_HEIGHT"] ?? "") ?? 720)
         let r = ImageRenderer(content: view)
         r.scale = renderScale
         if let cg = r.cgImage {

@@ -30,6 +30,11 @@ enum LoudFmt {
         guard let v, v.isFinite else { return "—" }
         return minus(String(format: "%+.1f", v))
     }
+    /// Colour for a level `rel` LU from target, matching the bars: over, inside
+    /// the ±1 LU window, or `under` it.
+    static func zoneColor(_ rel: Double, under: Color) -> Color {
+        rel > 1 ? RTAStyle.target : rel >= -1 ? RTAStyle.accent : under
+    }
     static func duration(_ s: Double) -> String {
         let t = Int(s)
         return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
@@ -49,18 +54,20 @@ struct LoudnessPanelBody: View {
             hairlineH
             HStack(spacing: 0) {
                 LoudnessBars(monitor: monitor)
-                    .frame(width: 210)
+                    .frame(minWidth: 250, maxWidth: .infinity)
                 hairlineV
                 ProgramReadouts(monitor: monitor)
-                    .frame(maxWidth: .infinity)
+                    .frame(width: 190)
                 hairlineV
                 MicReadouts(monitor: monitor)
-                    .frame(width: 330)
+                    .frame(width: 270)
             }
-            .frame(height: 330)
+            // The bars get the height; the history takes what it needs.
+            .frame(minHeight: 320, maxHeight: .infinity)
+            .layoutPriority(1)
             hairlineH
             LoudnessHistory(monitor: monitor)
-                .frame(minHeight: 160, maxHeight: .infinity)
+                .frame(minHeight: 170, maxHeight: 230)
         }
         .environment(\.colorScheme, .dark)
         .smartaPanel(radius: 12, fill: RTAStyle.chrome)
@@ -119,11 +126,16 @@ struct LoudnessTopBar: View {
 
 // MARK: - Bar meters
 
-/// M and S bars on the EBU scale: +9 runs target−18 … target+9 LU, +18 runs
-/// target−36 … target+18 (EBU Tech 3341). Green to target, amber above, red
-/// past +3 LU. The integrated value is the white tick between them. While
-/// metering, the bars glide at the display's frame rate between the 10 Hz
-/// readings; the numbers beside them are the real values.
+/// True peak, Momentary, Short-term and Integrated as bars: the picture first,
+/// numbers second (J. Digby's advice; the behaviour follows MeterMaid, which his
+/// site recommends).
+///
+/// M, S and I share the EBU scale in LU around the target (+9 runs −18…+9, +18
+/// runs −36…+18, EBU Tech 3341). Colour says where you are: under the window,
+/// within ±1 LU of target, or over it. True peak has its own dBTP scale with the
+/// R 128 ceiling at −1. M and TP carry a peak-hold marker and their numbers read
+/// the marker; the S and I numbers are the live values. While metering, the bars
+/// glide at the display's frame rate between the 10 Hz readings.
 struct LoudnessBars: View {
     @Environment(\.displayScale) private var scale
     @Environment(\.rtaOffscreen) private var offscreen
@@ -132,103 +144,149 @@ struct LoudnessBars: View {
 
     var body: some View {
         let s = monitor.snapshot
-        // -200 = no reading, which Glide jumps to rather than eases.
-        let values: [Float] = [s?.momentary, s?.shortTerm].map { v in v.map { Float($0) } ?? -200 }
+        let peaks = s?.truePeakRecent ?? []
+        let values: [Float] = [Self.level(s?.momentary), Self.level(s?.shortTerm), Self.level(s?.integrated)]
+            + (peaks.isEmpty ? [-200] : peaks.map { Self.level($0) })
         Group {
             if monitor.running && !offscreen {
                 TimelineView(.animation) { tl in
-                    Canvas { ctx, size in
-                        let g = glide.step(toward: values, at: tl.date)
-                        draw(ctx, size, momentary: Double(g[0]), shortTerm: Double(g[1]), integrated: s?.integrated)
-                    }
+                    Canvas { ctx, size in draw(ctx, size, glide.step(toward: values, at: tl.date)) }
                 }
             } else {
-                Canvas { ctx, size in
-                    draw(ctx, size, momentary: Double(values[0]), shortTerm: Double(values[1]),
-                         integrated: s?.integrated)
-                }
+                Canvas { ctx, size in draw(ctx, size, values) }
             }
         }
         .padding(.vertical, 6)
     }
 
-    private func draw(_ ctx: GraphicsContext, _ size: CGSize, momentary: Double, shortTerm: Double,
-                      integrated: Double?) {
+    /// -200 = no reading, which Glide jumps to rather than eases.
+    private static func level(_ x: Double?) -> Float {
+        x.flatMap { $0.isFinite ? Float($0) : nil } ?? -200
+    }
+
+    private func draw(_ ctx: GraphicsContext, _ size: CGSize, _ values: [Float]) {
         let c = Crisp(scale: scale)
+        let s = monitor.snapshot
+        let now = InputHeartbeat.now
+        let target = monitor.targetLUFS
         let top = monitor.wideScale ? 18.0 : 9.0
         let bottom = monitor.wideScale ? -36.0 : -18.0
         let step = monitor.wideScale ? 6.0 : 3.0
-        let target = monitor.targetLUFS
-        let labelW: CGFloat = 34, barW: CGFloat = 46, gap: CGFloat = 18
-        let topPad: CGFloat = 26, botPad: CGFloat = 14
+        let tpTop = 3.0, tpBottom = -36.0
+        let truePeaks = Array(values.dropFirst(3))
+
+        let topPad: CGFloat = 36, botPad: CGFloat = 20
         let h = size.height - topPad - botPad
-        func y(_ lu: Double) -> CGFloat {
-            let cl = min(max(lu, bottom), top)
-            return topPad + CGFloat((top - cl) / (top - bottom)) * h
-        }
-        let x0 = labelW + 12, x1 = x0 + barW + gap
+        let tpLabelW: CGFloat = 26, tpW: CGFloat = 14, tpGap: CGFloat = 3
+        let groupGap: CGFloat = 14, luLabelW: CGFloat = 26, barGap: CGFloat = 10
+        let tpTotal = CGFloat(truePeaks.count) * tpW + CGFloat(truePeaks.count - 1) * tpGap
+        let fixed = tpLabelW + tpTotal + groupGap + luLabelW + 2 * barGap
+        let barW = max(30, min(140, (size.width - fixed - 20) / 3))
+        let x0 = max(6, (size.width - fixed - 3 * barW) / 2)
+        let tpX = x0 + tpLabelW
+        let luX = tpX + tpTotal + groupGap + luLabelW
+        let luEnd = luX + 3 * barW + 2 * barGap
 
-        // Bar wells first, so the grid ticks run across them.
-        for x in [x0, x1] {
-            ctx.fill(Path(c.rect(CGRect(x: x, y: topPad, width: barW, height: h))), with: .color(RTAStyle.plotBG))
+        func yLU(_ v: Double) -> CGFloat {
+            topPad + CGFloat((top - min(max(v, bottom), top)) / (top - bottom)) * h
+        }
+        func yTP(_ v: Double) -> CGFloat {
+            topPad + CGFloat((tpTop - min(max(v, tpBottom), tpTop)) / (tpTop - tpBottom)) * h
+        }
+        func well(_ x: CGFloat, _ w: CGFloat) {
+            ctx.fill(Path(c.rect(CGRect(x: x, y: topPad, width: w, height: h))), with: .color(RTAStyle.plotBG))
+        }
+        func label(_ text: String, _ x: CGFloat, _ y: CGFloat, _ color: Color = RTAStyle.dim,
+                   font: Font = RTAStyle.tiny, anchor: UnitPoint = .center) {
+            c.text(ctx, Text(LoudFmt.minus(text)).font(font).foregroundColor(color),
+                   at: CGPoint(x: x, y: y), anchor: anchor)
+        }
+        // One bar in colour zones, clipped to the level, edges on whole pixels.
+        func fill(_ x: CGFloat, _ w: CGFloat, _ value: Double, floor: Double,
+                  zones: [(Double, Double, Color)], y: (Double) -> CGFloat) {
+            for (lo, hi, color) in zones where value > lo {
+                let yt = c.edge(y(min(value, hi))), yb = c.edge(y(lo))
+                let r = CGRect(x: c.edge(x), y: yt, width: c.edge(x + w) - c.edge(x), height: max(0, yb - yt))
+                ctx.fill(Path(r.insetBy(dx: -3, dy: 0)), with: .color(color.opacity(0.08)))
+                ctx.fill(Path(r), with: .linearGradient(
+                    Gradient(colors: [color, color.opacity(0.6)]),
+                    startPoint: CGPoint(x: r.midX, y: yt), endPoint: CGPoint(x: r.midX, y: y(floor))))
+            }
         }
 
-        // Scale labels (LU relative to target).
+        for i in truePeaks.indices { well(tpX + CGFloat(i) * (tpW + tpGap), tpW) }
+        for i in 0..<3 { well(luX + CGFloat(i) * (barW + barGap), barW) }
+
+        // Scales.
+        for db in stride(from: 0.0, through: tpBottom, by: -6) {
+            label(String(format: "%.0f", db), tpX - 6, yTP(db), anchor: .trailing)
+            c.hLine(ctx, y: yTP(db), from: tpX - 3, to: tpX + tpTotal + 3, color: RTAStyle.grid)
+        }
+        // The ±1 LU window, behind the bars' grid.
+        ctx.fill(Path(CGRect(x: luX - 4, y: yLU(1), width: luEnd - luX + 8, height: yLU(-1) - yLU(1))),
+                 with: .color(RTAStyle.accent.opacity(0.14)))
         var lu = top
         while lu >= bottom - 0.001 {
-            let yy = y(lu)
-            c.text(ctx, Text(lu == 0 ? "0" : LoudFmt.minus(String(format: "%+.0f", lu)))
-                        .font(RTAStyle.tiny).foregroundColor(lu == 0 ? RTAStyle.text : RTAStyle.dim),
-                   at: CGPoint(x: labelW, y: yy), anchor: .trailing)
-            c.hLine(ctx, y: yy, from: x0 - 4, to: x1 + barW + 4, color: RTAStyle.grid)
+            label(lu == 0 ? "0" : String(format: "%+.0f", lu), luX - 6, yLU(lu),
+                  lu == 0 ? RTAStyle.text : RTAStyle.dim, anchor: .trailing)
+            c.hLine(ctx, y: yLU(lu), from: luX - 4, to: luEnd + 4, color: RTAStyle.grid)
             lu -= step
         }
 
-        func bar(_ x: CGFloat, _ v: Double, _ label: String) {
-            c.text(ctx, Text(label).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim),
-                   at: CGPoint(x: x + barW / 2, y: topPad - 14))
-            guard v > -70 else { return }
-            let rel = v - target
-            // Three colour zones, clipped to the current level, edges on whole pixels.
-            let zones: [(Double, Double, Color)] = [
-                (bottom, 0, RTAStyle.green),
-                (0, 3, RTAStyle.accent),
-                (3, top, RTAStyle.target),
-            ]
-            for (lo, hi, color) in zones where rel > lo {
-                let yt = c.edge(y(min(rel, hi))), yb = c.edge(y(lo))
-                let r = CGRect(x: c.edge(x), y: yt, width: c.edge(x + barW) - c.edge(x),
-                               height: max(0, yb - yt))
-                // Same lit-bar look as the RTA meter: bright at the top, soft glow.
-                ctx.fill(Path(r.insetBy(dx: -4, dy: 0)), with: .color(color.opacity(0.08)))
-                ctx.fill(Path(r), with: .linearGradient(
-                    Gradient(colors: [color, color.opacity(0.55)]),
-                    startPoint: CGPoint(x: r.midX, y: yt), endPoint: CGPoint(x: r.midX, y: y(bottom))))
-            }
+        // True peak.
+        for (i, v) in truePeaks.enumerated() where v > -150 {
+            let x = tpX + CGFloat(i) * (tpW + tpGap)
+            fill(x, tpW, Double(v), floor: tpBottom,
+                 zones: [(tpBottom, -6, RTAStyle.green), (-6, -1, RTAStyle.accent), (-1, tpTop, RTAStyle.target)],
+                 y: yTP)
         }
-        bar(x0, momentary, "M")
-        bar(x1, shortTerm, "S")
+        var heldTP = -Double.infinity
+        for (i, hold) in monitor.truePeakHold.enumerated() where i < truePeaks.count {
+            let v = hold.value(at: now)
+            heldTP = max(heldTP, v)
+            guard v > tpBottom else { continue }
+            let x = tpX + CGFloat(i) * (tpW + tpGap)
+            c.hLine(ctx, y: yTP(v), from: x, to: x + tpW,
+                    color: v > -1 ? RTAStyle.target : .white, pixels: 2 * c.scale)
+        }
+        c.hLine(ctx, y: yTP(-1), from: tpX - 3, to: tpX + tpTotal + 3, color: RTAStyle.target, pixels: c.scale)
+        label(heldTP > tpBottom ? String(format: "%.1f", heldTP) : "—", tpX + tpTotal / 2, topPad - 22,
+              heldTP > -1 ? RTAStyle.target : RTAStyle.text, font: RTAStyle.readout)
+        label("TP", tpX + tpTotal / 2, size.height - botPad / 2)
+
+        // Momentary, Short-term, Integrated.
+        let heldM = monitor.momentaryHold.value(at: now)
+        let numbers: [Double?] = [heldM.isFinite && heldM > -70 ? heldM : nil, s?.shortTerm, s?.integrated]
+        // Narrow window: smaller numbers and bare names, so neighbours don't collide.
+        let narrow = barW < 64
+        let names = narrow ? ["M", "S", "I"]
+            : ["M  400 ms", "S  3 s", "I  " + (s.map { LoudFmt.duration($0.integratedSeconds) } ?? "—")]
+        for i in 0..<3 {
+            let x = luX + CGFloat(i) * (barW + barGap)
+            if values[i] > -70 {
+                fill(x, barW, Double(values[i]) - target, floor: bottom,
+                     zones: [(bottom, -1, RTAStyle.green), (-1, 1, RTAStyle.accent), (1, top, RTAStyle.target)],
+                     y: yLU)
+            }
+            let n = numbers[i].flatMap { $0 > -70 ? $0 : nil }
+            let color = n.map { LoudFmt.zoneColor($0 - target, under: RTAStyle.text) } ?? RTAStyle.dim
+            label(LoudFmt.lufs(numbers[i]), x + barW / 2, topPad - 20, color,
+                  font: Theme.display(min(i == 1 ? 24 : 19, barW * (i == 1 ? 0.38 : 0.31))))
+            label(names[i], x + barW / 2, size.height - botPad / 2, i == 1 ? RTAStyle.text : RTAStyle.dim)
+        }
+        if heldM > bottom + target {
+            c.hLine(ctx, y: yLU(heldM - target), from: luX, to: luX + barW, color: .white, pixels: 2 * c.scale)
+        }
 
         // Target line.
-        c.hLine(ctx, y: y(0), from: x0 - 6, to: x1 + barW + 6, color: .white.opacity(0.9), pixels: 2 * c.scale)
-
-        // Integrated tick in the gap.
-        if let i = integrated {
-            let iy = c.edge(y(i - target))
-            var p = Path()
-            p.move(to: CGPoint(x: x0 + barW + 2, y: iy - 5))
-            p.addLine(to: CGPoint(x: x0 + barW + gap / 2 + 3, y: iy))
-            p.addLine(to: CGPoint(x: x0 + barW + 2, y: iy + 5))
-            p.closeSubpath()
-            ctx.fill(p, with: .color(RTAStyle.text))
-            c.text(ctx, Text("I").font(RTAStyle.tiny).foregroundColor(RTAStyle.text),
-                   at: CGPoint(x: x0 + barW + gap / 2, y: iy - 11))
-        }
+        c.hLine(ctx, y: yLU(0), from: luX - 6, to: luEnd + 6, color: .white.opacity(0.9), pixels: 2 * c.scale)
     }
 }
 
 // MARK: - Program readouts
 
+/// The numbers that aren't a bar: how far the show so far is from target, and
+/// the maxima.
 struct ProgramReadouts: View {
     @Environment(\.rtaOffscreen) private var offscreen
     @ObservedObject var monitor: LoudnessMonitor
@@ -236,101 +294,74 @@ struct ProgramReadouts: View {
     var body: some View {
         let s = monitor.snapshot
         let t = monitor.targetLUFS
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("CONSOLE FEED — EBU R 128").font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
-                Spacer()
-                if monitor.programClipHeld {
-                    loudWarning("FEED CLIPPING — lower the interface gain")
-                } else if monitor.feedSilent {
-                    loudWarning("FEED SILENT — check In \(monitor.programFirstChannel + 1)")
-                }
+        let integrated = s?.integrated.flatMap { $0 > -70 ? $0 : nil }
+        VStack(alignment: .leading, spacing: 10) {
+            Text("CONSOLE FEED — R 128").font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
+            if monitor.programClipHeld {
+                loudWarning("FEED CLIPPING")
+            } else if monitor.feedSilent {
+                loudWarning("FEED SILENT — check In \(monitor.programFirstChannel + 1)")
             }
-            HStack(spacing: 10) {
-                big("MOMENTARY", "400 ms", s?.momentary, target: t)
-                big("SHORT-TERM", "3 s", s?.shortTerm, target: t)
-                big("INTEGRATED", s.map { LoudFmt.duration($0.integratedSeconds) } ?? "—",
-                    s?.integrated, target: t, emphasised: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("TO TARGET (integrated)").font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
+                Text(integrated.map { LoudFmt.signed(t - $0) + " dB" } ?? "—")
+                    .font(Theme.display(28))
+                    .foregroundColor(integrated.map { LoudFmt.zoneColor($0 - t, under: RTAStyle.greenText) }
+                                     ?? RTAStyle.dim)
+                Text(integrated.map { abs($0 - t) <= 1 ? "on target" : ($0 > t ? "turn down" : "turn up") } ?? " ")
+                    .font(RTAStyle.readout).foregroundColor(RTAStyle.dim)
             }
-            HStack(spacing: 18) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 stat("LRA", s?.range.map { String(format: "%.1f LU", $0) } ?? "—")
                 stat("MAX M", s.map { LoudFmt.lufs($0.maxMomentary.isFinite ? $0.maxMomentary : nil) } ?? "—")
                 stat("MAX S", s.map { LoudFmt.lufs($0.maxShortTerm.isFinite ? $0.maxShortTerm : nil) } ?? "—")
-                stat("TRUE PEAK", truePeakText(s?.truePeakMax ?? []),
+                stat("MAX TP", truePeakText(s?.truePeakMax ?? []),
                      color: (s?.truePeakMax.max() ?? -100) > -1 ? RTAStyle.target : RTAStyle.text)
-                stat("TO TARGET", s?.integrated.map { LoudFmt.signed(t - $0) + " dB" } ?? "—")
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if offscreen {
                     drawnButton(monitor.isIntegrating ? "Pause" : "Resume",
                                 monitor.isIntegrating ? "pause.fill" : "record.circle")
                     drawnButton("Reset", "arrow.counterclockwise")
                 } else {
-                Button {
-                    monitor.toggleIntegrating()
-                } label: {
-                    Label(monitor.isIntegrating ? "Pause" : "Resume",
-                          systemImage: monitor.isIntegrating ? "pause.fill" : "record.circle")
+                    Button {
+                        monitor.toggleIntegrating()
+                    } label: {
+                        Label(monitor.isIntegrating ? "Pause" : "Resume",
+                              systemImage: monitor.isIntegrating ? "pause.fill" : "record.circle")
+                    }
+                    Button(role: .destructive) {
+                        monitor.resetIntegration()
+                    } label: {
+                        Label("Reset", systemImage: "arrow.counterclockwise")
+                    }
                 }
-                Button(role: .destructive) {
-                    monitor.resetIntegration()
-                } label: {
-                    Label("Reset", systemImage: "arrow.counterclockwise")
-                }
-                }
-                if !monitor.isIntegrating {
-                    Text("PAUSED — integrated, LRA and maxima are frozen")
-                        .font(RTAStyle.tiny).foregroundColor(RTAStyle.accent)
-                }
-                if monitor.hasGap {
-                    Text("Integrated has gaps: metering stopped (tab change, sweep or input restart)")
-                        .font(RTAStyle.tiny).foregroundColor(RTAStyle.accent)
-                        .lineLimit(2)
-                }
-                Spacer()
             }
             .controlSize(.small)
+            if !monitor.isIntegrating {
+                Text("PAUSED: integrated, LRA and maxima are frozen")
+                    .font(RTAStyle.tiny).foregroundColor(RTAStyle.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if monitor.hasGap {
+                Text("Integrated has gaps: metering stopped (tab change, sweep or input restart)")
+                    .font(RTAStyle.tiny).foregroundColor(RTAStyle.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 0)
         }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func truePeakText(_ tp: [Double]) -> String {
         guard !tp.isEmpty else { return "—" }
         return tp.map { $0.isFinite ? LoudFmt.minus(String(format: "%.1f", $0)) : "−inf" }
-            .joined(separator: " / ") + " dBTP"
-    }
-
-    private func big(_ title: String, _ sub: String, _ value: Double?, target: Double,
-                     emphasised: Bool = false) -> some View {
-        let rel = value.flatMap { $0 > -70 ? $0 - target : nil }
-        let relColor: Color = rel.map { $0 > 3 ? RTAStyle.target : $0 > 0 ? RTAStyle.accent : RTAStyle.greenText }
-            ?? RTAStyle.dim
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
-                Spacer()
-                Text(sub).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(LoudFmt.lufs(value))
-                    .font(Theme.display(emphasised ? 44 : 38))
-                    .foregroundColor(emphasised ? Theme.tealSoft : RTAStyle.text)
-                Text("LUFS").font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
-            }
-            Text(rel.map { LoudFmt.signed($0) + " LU" } ?? " ")
-                .font(RTAStyle.readout).foregroundColor(relColor)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(emphasised ? Theme.teal.opacity(0.07) : RTAStyle.plotBG))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(emphasised ? Theme.teal.opacity(0.35) : Theme.edge, lineWidth: 1))
+            .joined(separator: " / ")
     }
 
     private func stat(_ label: String, _ value: String, color: Color = RTAStyle.text) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        GridRow {
             Text(label).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
             Text(value).font(RTAStyle.readout).foregroundColor(color)
         }
