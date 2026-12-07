@@ -429,6 +429,7 @@ extension PlotBench {
         m.loadPreviewIR(ir(arrival: 300, lowHz: 55, highHz: 400, seed: 0.3),
                         sampleRate: fs, gateStart: 280, gateLength: 9_600)
         m.setCurrentAsOverlay()
+        if let first = m.overlays.first { m.renameOverlay(first.id, to: "Tops, FOH") }
         m.freezeIR()
         m.loadPreviewIR(ir(arrival: 395, lowHz: 120, highHz: 2_500, seed: 1.1),
                         sampleRate: fs, gateStart: 375, gateLength: 9_600)

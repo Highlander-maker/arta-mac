@@ -271,6 +271,13 @@ struct SettingsSidebar: View {
                     }
                 }
                 .onChange(of: model.inputDeviceID) { _ in model.restartMeterForDeviceChange() }
+                if let id = model.inputDeviceID ?? AudioDevices.defaultDeviceID(input: true),
+                   AudioDevices.isBuiltIn(id) {
+                    Label("Built-in input selected, not a measurement mic. Pick your interface.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(Theme.warn)
+                }
                 Stepper("In channel: \(model.inputChannel + 1)", value: $model.inputChannel, in: 0...63)
 
                 Toggle("Loop reference (dual-channel)", isOn: $model.useLoopReference)
@@ -524,6 +531,12 @@ struct FRPanel: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                 }
+                if !model.overlays.isEmpty {
+                    HairlineH()
+                    OverlayStrip(overlays: model.overlays) { model.renameOverlay($0, to: $1) }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                }
                 HairlineH()
                 FRPlotHost(
                     trial: model.trial,
@@ -669,6 +682,81 @@ struct FRPanel: View {
             f >= 1000 ? String(format: "%.1fk", f / 1000) : String(format: "%.0f", f)
         }
         return "\(fmt(model.frLow))–\(fmt(model.frHigh)) Hz"
+    }
+}
+
+/// The stored overlays as chips: colour, name and arrival time. Double-click a
+/// name (or press the pencil) to rename; Return keeps it, Esc cancels.
+struct OverlayStrip: View {
+    @Environment(\.rtaOffscreen) private var offscreen
+    let overlays: [FRCurve]
+    let onRename: (UUID, String) -> Void
+    @State private var editing: UUID?
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        if offscreen {
+            row
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) { row }
+        }
+    }
+
+    private var row: some View {
+        HStack(spacing: 8) {
+            Text("OVERLAYS").font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
+            ForEach(overlays) { chip($0) }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 24)
+    }
+
+    private func chip(_ curve: FRCurve) -> some View {
+        HStack(spacing: 6) {
+            Capsule().fill(curve.color).frame(width: 14, height: 3)
+            if editing == curve.id {
+                TextField("Name", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(RTAStyle.small)
+                    .frame(width: 140)
+                    .focused($focused)
+                    .onSubmit { commit() }
+                    .onExitCommand { editing = nil }
+                    .onChange(of: focused) { isFocused in if !isFocused { commit() } }
+            } else {
+                Text(curve.name)
+                    .font(RTAStyle.small)
+                    .foregroundColor(RTAStyle.text)
+                    .lineLimit(1)
+                    .onTapGesture(count: 2) { begin(curve) }
+            }
+            if let delay = curve.arrivalLabel {
+                Text(delay).font(RTAStyle.tiny).foregroundColor(RTAStyle.dim)
+            }
+            Button { begin(curve) } label: { Image(systemName: "pencil").font(.system(size: 9)) }
+                .buttonStyle(.plain)
+                .foregroundColor(RTAStyle.dim)
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 22)
+        .background(Capsule().fill(RTAStyle.plotBG))
+        .help(curve.arrivalLabel == nil
+              ? "Double-click the name to rename."
+              : "Time is this measurement's arrival, interface latency included. Double-click the name to rename.")
+    }
+
+    private func begin(_ curve: FRCurve) {
+        draft = curve.name
+        editing = curve.id
+        // The field doesn't exist until this render pass is over.
+        DispatchQueue.main.async { focused = true }
+    }
+
+    private func commit() {
+        guard let id = editing else { return }
+        editing = nil
+        onRename(id, draft)
     }
 }
 

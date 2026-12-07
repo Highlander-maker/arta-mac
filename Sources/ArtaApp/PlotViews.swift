@@ -169,6 +169,9 @@ struct FRPlotView: View {
     private static let minDragPixels: CGFloat = 6
 
     @Environment(\.displayScale) private var scale
+    /// Preview renders skip the AppKit mouse catchers, which ImageRenderer
+    /// draws as a "no entry" block over the whole plot.
+    @Environment(\.rtaOffscreen) private var offscreen
 
     /// Curves that don't move while the trial delay is dragged (the overlays).
     let staticCurves: [FRCurve]
@@ -272,14 +275,14 @@ struct FRPlotView: View {
 
     @ViewBuilder
     private var scrollCatcher: some View {
-        if let onScrollDB {
+        if let onScrollDB, !offscreen {
             ScrollZoomCatcher { dy, _, precise, _, _, shift in onScrollDB(dy, precise, shift) }
         }
     }
 
     @ViewBuilder
     private var zoomGestureCatcher: some View {
-        if let onZoomToRange {
+        if let onZoomToRange, !offscreen {
             DragZoomCatcher(
                 onDragChanged: { start, current, _ in
                     dragBand = DragBand(start: start, current: current)
@@ -299,7 +302,9 @@ struct FRPlotView: View {
     /// they read over the traces. Phase shares each curve's colour, so it needs
     /// no entries of its own.
     private func drawLegend(context: GraphicsContext, layout: FRLayout, c: Crisp) {
-        let entries = allCurves.map { ($0.name, $0.color, $0.isTarget) }
+        let entries = allCurves.map { curve in
+            (curve.arrivalLabel.map { "\(curve.name)  ·  \($0)" } ?? curve.name, curve.color, curve.isTarget)
+        }
         guard entries.count > 1 else { return }
         let rowH: CGFloat = 15
         var widest: CGFloat = 0

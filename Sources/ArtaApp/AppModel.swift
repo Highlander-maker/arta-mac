@@ -39,6 +39,14 @@ struct FRCurve: Identifiable {
     var arrivalSeconds: Double = 0
     var sampleRate: Double = 0
     var fftSize: Int = 0
+    /// A snapshot kept as an overlay (as opposed to the live curve or a target).
+    var isStored: Bool = false
+
+    /// Arrival time of a stored measurement, for the legend. Includes the
+    /// interface's latency, so compare overlays with each other.
+    var arrivalLabel: String? {
+        isStored && hasComplexSpectrum ? String(format: "%.2f ms", arrivalSeconds * 1000) : nil
+    }
 
     var hasComplexSpectrum: Bool { !hRe.isEmpty && hRe.count == frequencies.count }
 }
@@ -1079,7 +1087,16 @@ final class AppModel: ObservableObject {
             color: overlayPalette[overlays.count % overlayPalette.count],
             phaseDegrees: fr.phaseDegrees,
             hRe: fr.hRe, hIm: fr.hIm, arrivalSeconds: fr.arrivalSeconds,
-            sampleRate: fr.sampleRate, fftSize: fr.fftSize))
+            sampleRate: fr.sampleRate, fftSize: fr.fftSize, isStored: true))
+    }
+
+    /// A blank name keeps the old one. Overlays live in memory only, so names
+    /// last as long as the overlays do.
+    func renameOverlay(_ id: UUID, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let i = overlays.firstIndex(where: { $0.id == id }),
+              overlays[i].name != name else { return }
+        overlays[i].name = name
     }
 
     func clearOverlays() {

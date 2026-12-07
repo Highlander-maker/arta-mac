@@ -92,6 +92,15 @@ enum AudioDevices {
         return (status == noErr && id != 0) ? id : nil
     }
 
+    /// True for the Mac's own microphone or headphone-jack input.
+    static func isBuiltIn(_ deviceID: AudioDeviceID) -> Bool {
+        var addr = address(kAudioDevicePropertyTransportType)
+        var type: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &type) == noErr else { return false }
+        return type == kAudioDeviceTransportTypeBuiltIn
+    }
+
     static func channelCount(_ deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int {
         var addr = address(kAudioDevicePropertyStreamConfiguration, scope: scope)
         var size: UInt32 = 0

@@ -95,6 +95,8 @@ struct DragZoomCatcher: NSViewRepresentable {
                 guard let self, let window = self.window, event.window === window,
                       event.keyCode == 53 // Escape
                 else { return event }
+                // Esc while typing (renaming an overlay) belongs to the text field.
+                if window.firstResponder is NSTextView { return event }
                 return (self.onEscape?() ?? false) ? nil : event
             }
         }
