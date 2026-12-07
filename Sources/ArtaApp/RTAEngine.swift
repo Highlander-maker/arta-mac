@@ -285,6 +285,7 @@ final class RTAEngine {
         }
 
         engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+            InputHeartbeat.shared.beat()
             guard let self, let data = buffer.floatChannelData else { return }
             let frames = Int(buffer.frameLength)
             guard frames > 0 else { return }
@@ -296,6 +297,7 @@ final class RTAEngine {
             self.analysisQueue.async { self.ingest(chunk, onPower: onPower) }
         }
 
+        InputHeartbeat.shared.watch(engine)
         engine.prepare()
         do {
             try engine.start()

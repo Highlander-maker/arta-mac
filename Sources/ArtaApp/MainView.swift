@@ -59,6 +59,14 @@ struct MainView: View {
                             .background(Capsule().fill(Theme.hot.opacity(0.85)))
                             .shadow(color: Theme.hot.opacity(0.5), radius: 4)
                     }
+                    if let notice = model.inputNotice {
+                        Label(notice, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Capsule().fill(Theme.warn))
+                            .fixedSize()
+                    }
                     Text(model.statusMessage)
                         .font(.system(size: 11, design: .monospaced))
                         .lineLimit(2)
@@ -180,9 +188,16 @@ struct InputMeterView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else {
+                if !meter.running {
+                    // The last levels stay on screen, so say they are old.
+                    Text("PAUSED: another view has the input")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(Theme.warn)
+                }
                 ForEach(meter.rmsDB.indices, id: \.self) { ch in
                     channelRow(index: ch)
                 }
+                .opacity(meter.running ? 1 : 0.3)
             }
         }
     }

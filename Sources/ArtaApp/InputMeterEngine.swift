@@ -92,6 +92,7 @@ final class InputMeterEngine {
                 loggedFirst = true
                 NSLog("METER first buffer: ch=%d frames=%d", Int(buffer.format.channelCount), Int(buffer.frameLength))
             }
+            InputHeartbeat.shared.beat()
             guard let data = buffer.floatChannelData else { return }
             let frameLength = Int(buffer.frameLength)
             guard frameLength > 0 else { return }
@@ -116,6 +117,7 @@ final class InputMeterEngine {
             }
         }
 
+        InputHeartbeat.shared.watch(engine)
         engine.prepare()
         do {
             try engine.start()

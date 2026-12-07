@@ -353,6 +353,57 @@ final class AppModel: ObservableObject {
     let loudness = LoudnessMonitor()
     @Published var loudnessWanted = false
 
+    // MARK: Input watchdog
+    //
+    // A live input can stop delivering without any error, leaving the last
+    // reading on screen. Twice a second this checks that audio is still arriving
+    // and restarts whichever view owns the input if it isn't.
+
+    /// Shown in the status bar on every tab. Nil = nothing to report.
+    @Published var inputNotice: String?
+    private var inputHealth = InputHealth()
+    private var watchdog: Timer?
+    private var restartingInput = false
+    private var noticeUntil = 0.0
+
+    private func startWatchdog() {
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.checkInput() }
+        // .common, so it keeps running while a slider or menu is being tracked.
+        RunLoop.main.add(timer, forMode: .common)
+        watchdog = timer
+    }
+
+    private func inputStarted() {
+        inputHealth.started(at: InputHeartbeat.now, byUser: !restartingInput)
+        if !restartingInput { inputNotice = nil }
+    }
+
+    private func checkInput() {
+        // A sweep or burst owns the input and has its own error handling.
+        guard !isMeasuring, !isBursting else { return }
+        let now = InputHeartbeat.now
+        let beat = InputHeartbeat.shared.read()
+        switch inputHealth.check(now: now, lastAudio: beat.lastAudio, reconfiguredAt: beat.reconfiguredAt) {
+        case .none:
+            if inputNotice != nil, now >= noticeUntil, let a = beat.lastAudio, now - a < 1 {
+                inputNotice = nil
+            }
+        case .restart(let reason, let attempt):
+            NSLog("INPUT watchdog: restart %d (%@)", attempt, reason.rawValue)
+            restartingInput = true
+            resumeIdleAudio()
+            restartingInput = false
+            inputNotice = "Input restarted: \(reason.rawValue)"
+            noticeUntil = now + 8
+            let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+            statusMessage = "Input restarted at \(time) (\(reason.rawValue))."
+        case .giveUp:
+            NSLog("INPUT watchdog: giving up, no audio after restarts")
+            inputNotice = "INPUT STOPPED: check the interface, then press Refresh devices"
+            noticeUntil = now
+        }
+    }
+
     private let engine = MeasurementEngine()
     private let overlayPalette = PlotStyle.overlayPalette
 
@@ -362,6 +413,7 @@ final class AppModel: ObservableObject {
         guard !preview else { return }
         refreshDevices()
         startMeter()
+        startWatchdog()
     }
 
     /// Design renders only: load a synthetic IR the way a measurement would.
@@ -386,6 +438,7 @@ final class AppModel: ObservableObject {
 
     func startMeter() {
         meter.start(inputDeviceID: inputDeviceID)
+        inputStarted()
     }
 
     func stopMeter() {
@@ -411,6 +464,7 @@ final class AppModel: ObservableObject {
         stopMeter()
         rta.start(inputDeviceID: inputDeviceID, channel: inputChannel,
                   fftSize: rtaFFTSize, averaging: rtaAveraging)
+        inputStarted()
     }
 
     func stopRTA() {
@@ -435,6 +489,7 @@ final class AppModel: ObservableObject {
         stopMeter()
         loudness.stop()
         loudness.start(inputDeviceID: inputDeviceID)
+        inputStarted()
     }
 
     func stopLoudness() {

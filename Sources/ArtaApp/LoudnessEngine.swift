@@ -48,6 +48,10 @@ final class LoudnessEngine {
     private var level: SoundLevelMeter?
     private var config: LoudnessConfig?
     private var lastPublish: CFAbsoluteTime = 0
+    /// Highest sample peak and true peak since the last snapshot: the screen
+    /// updates at 10 Hz but audio arrives faster, and a bar must not miss one.
+    private var peakSincePublish: Float = 0
+    private var truePeakSincePublish: [Double] = []
 
     private(set) var isRunning = false
 
@@ -85,11 +89,14 @@ final class LoudnessEngine {
                 rebuilt = true
             }
             self.lastPublish = 0
+            self.peakSincePublish = 0
+            self.truePeakSincePublish = []
         }
 
         let program = config.programChannels
         let mic = config.micChannel
         engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+            InputHeartbeat.shared.beat()
             guard let self, let data = buffer.floatChannelData else { return }
             let frames = Int(buffer.frameLength)
             let have = Int(buffer.format.channelCount)
@@ -105,6 +112,7 @@ final class LoudnessEngine {
             self.analysisQueue.async { self.ingest(prog, micSamples, onSnapshot: onSnapshot) }
         }
 
+        InputHeartbeat.shared.watch(engine)
         engine.prepare()
         do {
             try engine.start()
@@ -160,13 +168,19 @@ final class LoudnessEngine {
                         onSnapshot: @escaping (LoudnessSnapshot) -> Void) {
         guard let loudness else { return }
         loudness.process(program)
-        var peak: Float = 0
-        for ch in program { for v in ch { peak = max(peak, abs(v)) } }
+        for ch in program { for v in ch { peakSincePublish = max(peakSincePublish, abs(v)) } }
+        let recent = loudness.recentTruePeakDBTP ?? []
+        truePeakSincePublish = truePeakSincePublish.count == recent.count
+            ? zip(truePeakSincePublish, recent).map { max($0, $1) } : recent
         if let mic, let level { level.process(mic) }
 
         let now = CFAbsoluteTimeGetCurrent()
         guard now - lastPublish >= 0.1 else { return }
         lastPublish = now
+        let peak = peakSincePublish
+        let truePeakRecent = truePeakSincePublish
+        peakSincePublish = 0
+        truePeakSincePublish = []
         let snap = LoudnessSnapshot(
             momentary: loudness.momentary,
             shortTerm: loudness.shortTerm,
@@ -176,7 +190,7 @@ final class LoudnessEngine {
             maxShortTerm: loudness.maxShortTerm,
             integratedSeconds: loudness.integratedSeconds,
             truePeakMax: loudness.truePeakDBTP ?? [],
-            truePeakRecent: loudness.recentTruePeakDBTP ?? [],
+            truePeakRecent: truePeakRecent,
             programPeakDBFS: peak > 0 ? 20 * log10(Double(peak)) : -.infinity,
             mic: level?.reading,
             sampleRate: loudness.sampleRate,
@@ -203,6 +217,9 @@ final class LoudnessMonitor: ObservableObject {
     @Published private(set) var history: [HistoryPoint] = []
     @Published private(set) var programClipHeld = false
     @Published private(set) var micClipHeld = false
+    /// The console feed has carried nothing for a few seconds: wrong channel or muted send.
+    @Published private(set) var feedSilent = false
+    private var silence = SilenceDetector()
     @Published var calibrationMessage: String?
 
     // Settings, persisted.
@@ -258,6 +275,8 @@ final class LoudnessMonitor: ObservableObject {
 
     func start(inputDeviceID: AudioDeviceID?) {
         deviceID = inputDeviceID
+        silence.reset()
+        feedSilent = false
         do {
             let rebuilt = try engine.start(inputDeviceID: inputDeviceID, config: config) { [weak self] snap in
                 self?.apply(snap)
@@ -281,6 +300,7 @@ final class LoudnessMonitor: ObservableObject {
         }
         engine.stop()
         running = false
+        feedSilent = false
     }
 
     private func reconfigure() {
@@ -343,6 +363,8 @@ final class LoudnessMonitor: ObservableObject {
         let pc = now < programClipUntil, mc = now < micClipUntil
         if pc != programClipHeld { programClipHeld = pc }
         if mc != micClipHeld { micClipHeld = mc }
+        let quiet = silence.update(peakDB: snap.programPeakDBFS, now: InputHeartbeat.now)
+        if quiet != feedSilent { feedSilent = quiet }
 
         if now.timeIntervalSince(lastHistory) >= 1 {
             lastHistory = now

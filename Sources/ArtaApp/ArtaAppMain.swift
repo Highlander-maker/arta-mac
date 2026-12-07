@@ -16,7 +16,7 @@ struct ArtaApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Arta — Acoustic Measurement") {
+        WindowGroup("smARTA v8 — Acoustic Measurement") {
             MainView()
                 .environmentObject(model)
                 .environmentObject(model.viewport)

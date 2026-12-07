@@ -242,6 +242,8 @@ struct ProgramReadouts: View {
                 Spacer()
                 if monitor.programClipHeld {
                     loudWarning("FEED CLIPPING — lower the interface gain")
+                } else if monitor.feedSilent {
+                    loudWarning("FEED SILENT — check In \(monitor.programFirstChannel + 1)")
                 }
             }
             HStack(spacing: 10) {
@@ -281,7 +283,7 @@ struct ProgramReadouts: View {
                         .font(RTAStyle.tiny).foregroundColor(RTAStyle.accent)
                 }
                 if monitor.hasGap {
-                    Text("Integrated has gaps: metering stopped while off this tab or during a sweep")
+                    Text("Integrated has gaps: metering stopped (tab change, sweep or input restart)")
                         .font(RTAStyle.tiny).foregroundColor(RTAStyle.accent)
                         .lineLimit(2)
                 }
@@ -548,6 +550,23 @@ struct LoudnessHistory: View {
                 trace({ $0.laeq1s.map { $0 + off - shift } }, cyan)
             }
             trace({ $0.shortTerm }, Theme.teal)
+
+            // A reading outside the axis pins to the edge or vanishes, so say it.
+            var notes: [(String, Color)] = []
+            func offScale(_ onAxis: Double, _ name: String, _ shown: Double, _ color: Color) {
+                guard onAxis < bottom || onAxis > top else { return }
+                let where_ = onAxis < bottom ? "▼ below" : "▲ above"
+                notes.append((LoudFmt.minus(String(format: "%@ the graph: %.1f %@",
+                                                   where_, shown, name)), color))
+            }
+            if let last = pts.last {
+                if let off, let a = last.laeq1s, a.isFinite { offScale(a + off - shift, "dB(A)", a + off, cyan) }
+                if let s = last.shortTerm, s.isFinite, s > -70 { offScale(s, "LUFS", s, Theme.tealSoft) }
+            }
+            for (i, note) in notes.enumerated() {
+                c.text(ctx, Text(note.0).font(RTAStyle.readout).foregroundColor(note.1),
+                       at: CGPoint(x: well.maxX - 8, y: well.maxY - 10 - CGFloat(i) * 15), anchor: .trailing)
+            }
             c.frame(ctx, well, color: RTAStyle.plotFrame)
         }
     }
